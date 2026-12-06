@@ -23,6 +23,6 @@ export default [
         },
     },
     {
-        ignores: ['dist/**', 'node_modules/**', '*.js', '**/*.test.ts'],
+        ignores: ['dist/**', 'node_modules/**', '*.js', 'api/**'],
     },
 ];

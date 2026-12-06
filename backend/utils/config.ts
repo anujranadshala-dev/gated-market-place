@@ -1,42 +1,61 @@
+import dotenv from 'dotenv';
+
+dotenv.config();
+
 export const isProduction = process.env.NODE_ENV === 'production';
+export const isTest = process.env.NODE_ENV === 'test';
 
-const envCorsOrigins = process.env.CORS_ORIGINS
-    ? process.env.CORS_ORIGINS.split(',').map(o => o.trim())
-    : [];
-
-const clientPortalUrl = process.env.CLIENT_PORTAL_URL;
-const adminPortalUrl = process.env.ADMIN_PORTAL_URL;
-
-function buildCorsOrigins(): string[] {
-    const origins: string[] = [...envCorsOrigins];
-    if (clientPortalUrl) origins.push(clientPortalUrl);
-    if (adminPortalUrl) origins.push(adminPortalUrl);
-    if (envCorsOrigins.length === 0 && !clientPortalUrl && !adminPortalUrl) {
-        origins.push('http://localhost:3000', 'http://localhost:3001');
-    }
-    return [...new Set(origins)];
+function splitList(value?: string): string[] {
+    return value ? value.split(',').map((o) => o.trim()).filter(Boolean) : [];
 }
 
-export function getCookieOptions() {
-    if (!isProduction) {
-        return { httpOnly: true, sameSite: 'lax' as const, secure: false };
+function buildCorsOrigins(): string[] {
+    const origins = [
+        ...splitList(process.env.CORS_ORIGINS),
+        process.env.CLIENT_PORTAL_URL,
+        process.env.ADMIN_PORTAL_URL,
+    ].filter((o): o is string => Boolean(o));
+
+    if (origins.length === 0) {
+        origins.push('http://localhost:3000', 'http://localhost:3001');
     }
-    return { httpOnly: true, sameSite: 'none' as const, secure: true };
+    return [...new Set(origins.map((o) => o.replace(/\/$/, '')))];
+}
+
+type SameSite = 'lax' | 'strict' | 'none';
+
+/**
+ * Cookie options shared by every auth cookie.
+ *
+ * In production the portals call the API through a same-origin Vercel rewrite
+ * (`/api/*` -> backend), so `lax` would be enough. `none` is kept as the
+ * production default so the API also keeps working when a portal is pointed
+ * directly at the backend domain. Override with COOKIE_SAMESITE.
+ */
+export function getCookieOptions() {
+    const configured = process.env.COOKIE_SAMESITE?.toLowerCase() as SameSite | undefined;
+    const sameSite: SameSite = configured ?? (isProduction ? 'none' : 'lax');
+    return {
+        httpOnly: true,
+        sameSite,
+        secure: sameSite === 'none' ? true : isProduction,
+        path: '/',
+    };
+}
+
+export function getJwtSecret(): string {
+    const secret = process.env.JWT_SECRET;
+    if (!secret) {
+        throw new Error('Server configuration error: JWT_SECRET is not set.');
+    }
+    return secret;
 }
 
 export const config = {
-    jwtSecret: process.env.JWT_SECRET,
-    mongoUri: process.env.MONGO_DB,
-    smtp: {
-        host: process.env.SMTP_HOST,
-        port: parseInt(process.env.SMTP_PORT || '587', 10),
-        secure: process.env.SMTP_SECURE === 'true',
-        user: process.env.SMTP_USER,
-        pass: process.env.SMTP_PASS,
-        fromName: process.env.SMTP_FROM_NAME,
-        fromEmail: process.env.SMTP_FROM_EMAIL,
-    },
     corsOrigins: buildCorsOrigins(),
-    clientPortalUrl,
-    adminPortalUrl,
+    clientPortalUrl: (process.env.CLIENT_PORTAL_URL || 'http://localhost:3001').replace(/\/$/, ''),
+    adminPortalUrl: (process.env.ADMIN_PORTAL_URL || 'http://localhost:3000').replace(/\/$/, ''),
+    allowPublicRegistration: process.env.ALLOW_PUBLIC_REGISTRATION === 'true',
+    demoMode: process.env.DEMO_MODE !== 'false',
+    cronSecret: process.env.CRON_SECRET,
 };

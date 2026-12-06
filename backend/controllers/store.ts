@@ -1,151 +1,190 @@
-import store, { IStore } from '../models/store.js'
+import { Response } from 'express';
+import { z } from 'zod';
 import AdminUser from '../models/AdminUser.js';
-import product from '../models/product.js';
 import ClientUser from '../models/clientUser.js';
+import Order from '../models/order.js';
+import Product from '../models/product.js';
+import Store from '../models/store.js';
 import { AuthRequest } from '../middleware/auth.js';
-import { Response } from 'express'
 import { logAudit } from '../utils/audit.js';
+import { sendStoreOwnerCredentialsEmail } from '../utils/email.js';
+import { assertObjectId, badRequest, conflict, forbidden, notFound, parseBody } from '../utils/http.js';
+import { generateTempPassword, hashPassword } from '../utils/password.js';
+import { assertStoreAccess, computeStoreMetrics, DEMO_STORE_QUERY, isDemoSuperAdmin, ownerStoreId } from '../utils/scope.js';
+import { serializeStore } from '../utils/serializers.js';
+import { uniqueSlug } from '../utils/slug.js';
 
-export async function createStore(req: AuthRequest, res: Response) {
-    const { ownerEmail, ...storeData } = req.body as IStore;
-    const trimmedOwnerEmail = ownerEmail.trim().toLowerCase();
+const optionalUrl = z.url('Enter a valid URL.').or(z.literal('')).optional();
+const hexColor = z.string().regex(/^#[0-9a-fA-F]{6}$/, 'Use a hex colour like #4f46e5.').optional();
 
-    // Basic validation for required fields.
-    if (!trimmedOwnerEmail || !storeData) {
-        return res.status(400).json({ message: 'Missing required fields' });
-    }
-    try {
-        // Check if a user with the given email already exists.
-        const existingUser = await AdminUser.findOne({ email: trimmedOwnerEmail });
-        if (!existingUser || existingUser.role !== 'STORE_OWNER') {
-            return res.status(409).json({ message: `There is no store owner with this email ${trimmedOwnerEmail}.` });
-        }
+const brandingFields = {
+    name: z.string().trim().min(2, 'Store name must be at least 2 characters.').max(80),
+    description: z.string().trim().max(500).optional(),
+    category: z.string().trim().max(40).optional(),
+    logoUrl: optionalUrl,
+    bannerUrl: optionalUrl,
+    accentColor: hexColor,
+};
 
-        // Create a new admin user instance.
-        const newStore = new store({
-            ownerEmail: trimmedOwnerEmail,
-            ...storeData
-        });
-        await newStore.save();
+const createStoreSchema = z.object({
+    ...brandingFields,
+    tier: z.enum(['STARTER', 'PREMIUM_BRAND', 'LUXURY_EXCLUSIVE', 'ENTERPRISE']).optional(),
+    ownerEmail: z.email('Enter the owner’s email address.').transform((e) => e.trim().toLowerCase()),
+    ownerName: z.string().trim().min(2).max(80).optional(),
+});
 
-        logAudit('STORE_CREATED', newStore._id.toString(), req.user!.role, {
-            ownerEmail: trimmedOwnerEmail,
-            name: newStore.name,
-        });
-
-        await AdminUser.findOneAndUpdate(
-            { email: trimmedOwnerEmail },
-            { assignedStoreId: newStore._id.toString() }
-        );
-
-        res.status(201).json({ message: 'Store created successfully.', storeId: newStore._id });
-    }
-    catch (error) {
-        console.error('Error creating store:', error);
-        res.status(500).json({ message: 'Server error while creating store.' });
-    }
-}
+const updateStoreSchema = z.object({
+    ...brandingFields,
+    name: brandingFields.name.optional(),
+    tier: z.enum(['STARTER', 'PREMIUM_BRAND', 'LUXURY_EXCLUSIVE', 'ENTERPRISE']).optional(),
+    status: z.enum(['ACTIVE', 'PENDING_APPROVAL', 'SUSPENDED']).optional(),
+});
 
 export async function getStore(req: AuthRequest, res: Response) {
-    try {
-        if (!req.user) {
-            return res.status(401).json({ message: 'Not authorized to access this route' });
-        }
-
-        let stores;
-        if (req.user.role === 'SUPER_ADMIN') {
-            stores = await store.find();
-        } else {
-            stores = await store.find({ ownerEmail: req.user.email });
-        }
-
-        res.status(200).json({ stores });
-    } catch (error) {
-        console.error('Error fetching stores:', error);
-        res.status(500).json({ message: 'Server error while fetching stores.' });
+    const user = req.user!;
+    let stores;
+    if (user.role === 'SUPER_ADMIN') {
+        stores = await Store.find(isDemoSuperAdmin(user) ? DEMO_STORE_QUERY : {}).sort({ createdAt: -1 });
+    } else {
+        const storeId = await ownerStoreId(user);
+        stores = storeId ? await Store.find({ _id: storeId }) : [];
     }
+    const metrics = await computeStoreMetrics(stores.map((s) => s._id.toString()));
+    res.json({ stores: stores.map((s) => serializeStore(s, metrics.get(s._id.toString()))) });
+}
+
+/**
+ * Super admin: create a store for an owner. If the owner has no account yet,
+ * one is created with a temporary password that is emailed and returned once
+ * so the admin can hand it over.
+ */
+export async function createStore(req: AuthRequest, res: Response) {
+    const body = parseBody(createStoreSchema, req.body);
+    const isDemoActor = Boolean(req.user!.isDemo);
+
+    let owner = await AdminUser.findOne({ email: body.ownerEmail });
+    let ownerCredentials: { email: string; temporaryPassword: string } | undefined;
+
+    if (owner && owner.role !== 'STORE_OWNER') {
+        throw badRequest('That email belongs to a super admin. Use a store owner account.');
+    }
+    if (owner && isDemoActor && !owner.demoSandbox) {
+        throw forbidden('The demo admin can only create stores for new owner emails.');
+    }
+    if (owner && (await ownerStoreId(owner))) {
+        throw conflict('This owner already manages a store.');
+    }
+    if (await Store.exists({ ownerEmail: body.ownerEmail })) {
+        throw conflict('A store already exists for this owner email.');
+    }
+
+    if (!owner) {
+        const temporaryPassword = generateTempPassword();
+        owner = await AdminUser.create({
+            email: body.ownerEmail,
+            name: body.ownerName || body.ownerEmail.split('@')[0],
+            password: await hashPassword(temporaryPassword),
+            role: 'STORE_OWNER',
+            isEmailVerified: true,
+            demoSandbox: isDemoActor,
+        });
+        ownerCredentials = { email: owner.email, temporaryPassword };
+    }
+
+    const store = await Store.create({
+        name: body.name,
+        slug: await uniqueSlug(Store, body.name),
+        description: body.description || '',
+        category: body.category || 'Lifestyle',
+        tier: body.tier || 'STARTER',
+        logoUrl: body.logoUrl || undefined,
+        bannerUrl: body.bannerUrl || undefined,
+        accentColor: body.accentColor,
+        status: 'ACTIVE',
+        currency: 'INR',
+        ownerId: owner._id.toString(),
+        ownerName: owner.name,
+        ownerEmail: owner.email,
+        gatingConfig: { requireInvitation: true, allowedEmailDomains: [], autoApproveWhitelist: false },
+        demoSandbox: isDemoActor,
+    });
+
+    owner.assignedStoreId = store._id.toString();
+    await owner.save();
+
+    let emailSent = false;
+    if (ownerCredentials && !isDemoActor) {
+        emailSent = await sendStoreOwnerCredentialsEmail({
+            recipientEmail: owner.email,
+            recipientName: owner.name,
+            temporaryPassword: ownerCredentials.temporaryPassword,
+            storeName: store.name,
+        });
+    }
+
+    logAudit('STORE_CREATED', store._id.toString(), req.user!.role, { ownerEmail: owner.email, name: store.name });
+    res.status(201).json({
+        message: 'Store created.',
+        store: serializeStore(store),
+        storeId: store._id,
+        ownerCredentials,
+        emailSent,
+    });
 }
 
 export async function updateStore(req: AuthRequest, res: Response) {
-    const { storeId } = req.params;
-    const updates = req.body;
+    const storeId = assertObjectId(req.params.storeId, 'store id');
+    const body = parseBody(updateStoreSchema, req.body);
+    const user = req.user!;
 
-    if (!storeId) {
-        return res.status(400).json({ message: 'Store ID is required' });
+    const store = await Store.findById(storeId);
+    if (!store) throw notFound('Store not found.');
+    await assertStoreAccess(user, storeId);
+
+    if (user.role !== 'SUPER_ADMIN' && (body.status !== undefined || body.tier !== undefined)) {
+        throw forbidden('Only a super admin can change a store’s status or plan.');
+    }
+    if (store.isDemo && body.status && body.status !== 'ACTIVE') {
+        throw forbidden('Demo stores stay active so every visitor can try the shopper portal.');
     }
 
-    try {
-        const existingStore = await store.findById(storeId);
-        if (!existingStore) {
-            return res.status(404).json({ message: 'Store not found' });
-        }
+    if (body.name !== undefined) store.name = body.name;
+    if (body.description !== undefined) store.description = body.description;
+    if (body.category !== undefined) store.category = body.category;
+    if (body.logoUrl !== undefined) store.logoUrl = body.logoUrl;
+    if (body.bannerUrl !== undefined) store.bannerUrl = body.bannerUrl;
+    if (body.accentColor !== undefined) store.accentColor = body.accentColor;
+    if (body.tier !== undefined) store.tier = body.tier;
+    if (body.status !== undefined) store.status = body.status;
+    await store.save();
 
-        if (req.user?.role !== 'SUPER_ADMIN') {
-            const isOwner = existingStore._id.toString() === req.user!.assignedStoreId
-                || existingStore.ownerEmail.toLowerCase() === req.user!.email.toLowerCase();
-            if (!isOwner) {
-                return res.status(403).json({ message: 'You are not authorized to update this store' });
-            }
-        }
-
-        const allowedFields = ['name', 'slug', 'description', 'logoUrl', 'currency', 'gatingConfig', 'metrics'];
-        const filteredUpdates: any = {};
-        for (const field of allowedFields) {
-            if (field in updates) {
-                filteredUpdates[field] = updates[field];
-            }
-        }
-
-        const updatedStore = await store.findByIdAndUpdate(
-            storeId,
-            { $set: filteredUpdates },
-            { new: true }
-        );
-
-        logAudit('STORE_UPDATED', storeId, req.user!.role, {
-            fields: Object.keys(filteredUpdates),
-        });
-
-        res.status(200).json({ message: 'Store updated successfully.', store: updatedStore });
-    } catch (error) {
-        console.error('Error updating store:', error);
-        res.status(500).json({ message: 'Server error while updating store.' });
+    if (body.name !== undefined) {
+        await Product.updateMany({ storeId }, { $set: { storeName: store.name } });
     }
+
+    logAudit('STORE_UPDATED', storeId, user.role, { fields: Object.keys(body) });
+    const metrics = await computeStoreMetrics([storeId]);
+    res.json({ message: 'Store updated.', store: serializeStore(store, metrics.get(storeId)) });
 }
 
+/** Super admin only: removes the store, its catalogue and orders, and revokes customer access to it. */
 export async function deleteStore(req: AuthRequest, res: Response) {
-    const { storeId } = req.params;
+    const storeId = assertObjectId(req.params.storeId, 'store id');
+    if (req.user!.role !== 'SUPER_ADMIN') throw forbidden('Only a super admin can delete a store.');
 
-    if (!storeId) {
-        return res.status(400).json({ message: 'Store ID is required' });
-    }
+    const store = await Store.findById(storeId);
+    if (!store) throw notFound('Store not found.');
+    await assertStoreAccess(req.user!, storeId);
+    if (store.isDemo) throw forbidden('Demo stores cannot be deleted. They reset automatically every day.');
 
-    try {
-        const existingStore = await store.findById(storeId);
-        if (!existingStore) {
-            return res.status(404).json({ message: 'Store not found' });
-        }
+    await Promise.all([
+        Product.deleteMany({ storeId }),
+        Order.deleteMany({ storeId }),
+        ClientUser.updateMany({ accessibleStoresId: storeId }, { $pull: { accessibleStoresId: storeId } }),
+        AdminUser.updateMany({ assignedStoreId: storeId }, { $unset: { assignedStoreId: 1 } }),
+    ]);
+    await store.deleteOne();
 
-        if (req.user?.role !== 'SUPER_ADMIN') {
-            const isOwner = existingStore._id.toString() === req.user!.assignedStoreId
-                || existingStore.ownerEmail.toLowerCase() === req.user!.email.toLowerCase();
-            if (!isOwner) {
-                return res.status(403).json({ message: 'You are not authorized to delete this store' });
-            }
-        }
-
-        await product.deleteMany({ storeId });
-        await ClientUser.updateMany(
-            { accessibleStoresId: storeId },
-            { $pull: { accessibleStoresId: storeId } }
-        );
-        await store.findByIdAndDelete(storeId);
-
-        logAudit('STORE_DELETED', storeId, req.user!.role, {});
-
-        res.status(200).json({ message: 'Store deleted successfully.' });
-    } catch (error) {
-        console.error('Error deleting store:', error);
-        res.status(500).json({ message: 'Server error while deleting store.' });
-    }
+    logAudit('STORE_DELETED', storeId, req.user!.role, { name: store.name });
+    res.json({ message: 'Store deleted.' });
 }

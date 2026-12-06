@@ -1,139 +1,173 @@
 import mongoose, { Document, Schema } from 'mongoose';
+import { CustomerTier, CUSTOMER_TIERS } from '../utils/tiers.js';
 
-// Sub-document interfaces
+export const ORDER_STATUSES = ['Pending', 'Packed', 'On the way', 'Out_for_Delivery', 'Delivered', 'Cancelled'] as const;
+export type OrderStatus = (typeof ORDER_STATUSES)[number];
+
 interface ICustomer {
-  id: string;
-  name: string;
-  email: string;
-  phone?: string;
-  tier: 'BRONZE' | 'SILVER' | 'GOLD' | 'VIP_BLACK';
+    id: string;
+    name: string;
+    email: string;
+    phone?: string;
+    tier?: CustomerTier;
 }
 
-interface IShippingAddress {
-  recipientName: string;
-  street: string;
-  suite?: string;
-  city: string;
-  state: string;
-  postalCode: string;
-  country: string;
+export interface IShippingAddress {
+    recipientName: string;
+    street: string;
+    suite?: string;
+    city: string;
+    state: string;
+    postalCode: string;
+    country: string;
+    phone?: string;
 }
 
-interface IOrderItem {
-  productId: string;
-  productName: string;
-  sku: string;
-  quantity: number;
-  unitPrice: number;
-  totalPrice: number;
-  isGatedExclusive: boolean;
-  imageUrl?: string;
+export interface IOrderItem {
+    productId: string;
+    productName: string;
+    sku: string;
+    quantity: number;
+    unitPrice: number;
+    totalPrice: number;
+    isGatedExclusive: boolean;
+    imageUrl?: string;
 }
 
-interface ILogistics {
-  shippingNotes?: string;
-  carrierName?: string;
-  trackingNumber?: string;
-  driverName?: string;
-  driverPhone?: string;
-  dispatchedAt?: Date;
-  estimatedDeliveryDate?: Date;
-  deliveredAt?: Date;
+export interface ILogistics {
+    shippingNotes?: string;
+    carrierName?: string;
+    trackingNumber?: string;
+    driverName?: string;
+    driverPhone?: string;
+    dispatchedAt?: Date;
+    estimatedDeliveryDate?: Date;
+    deliveredAt?: Date;
 }
 
-// Main document interface
+export interface IStatusEvent {
+    status: OrderStatus;
+    at: Date;
+    note?: string;
+    by?: string;
+}
+
 export interface IOrder extends Document {
-  orderNumber: string;
-  storeId: string;
-  storeName: string;
-  customer: ICustomer;
-  shippingAddress: IShippingAddress;
-  items: IOrderItem[];
-  subtotal: number;
-  shippingFee: number;
-  taxAmount: number;
-  discountAmount: number;
-  totalAmount: number;
-  currency: string;
-  status: 'Pending' | 'Packed' | 'On the way' | 'Out_for_Delivery' | 'Delivered' | 'Cancelled';
-  paymentStatus: 'PAID' | 'PENDING' | 'FAILED';
-  logistics: ILogistics;
-  packedAt?: Date;
-  packedByUserId?: string;
-  createdAt: Date;
-  updatedAt: Date;
+    orderNumber: string;
+    storeId: string;
+    storeName: string;
+    customer: ICustomer;
+    shippingAddress: IShippingAddress;
+    items: IOrderItem[];
+    subtotal: number;
+    shippingFee: number;
+    taxAmount: number;
+    discountAmount: number;
+    discountPercent: number;
+    totalAmount: number;
+    currency: string;
+    status: OrderStatus;
+    paymentStatus: 'PAID' | 'PENDING' | 'FAILED' | 'REFUNDED';
+    paymentMethod: string;
+    notes?: string;
+    logistics: ILogistics;
+    statusHistory: IStatusEvent[];
+    packedAt?: Date;
+    packedByUserId?: string;
+    createdAt: Date;
+    updatedAt: Date;
 }
 
-// Sub-document schemas
-const customerSchema = new Schema<ICustomer>({
-  id: { type: String, required: true },
-  name: { type: String, required: true },
-  email: { type: String, required: true },
-  phone: String,
-  tier: { type: String, enum: ['BRONZE', 'SILVER', 'GOLD', 'VIP_BLACK'] },
-}, { _id: false });
+const customerSchema = new Schema<ICustomer>(
+    {
+        id: { type: String, required: true },
+        name: { type: String, required: true },
+        email: { type: String, required: true },
+        phone: String,
+        tier: { type: String, enum: CUSTOMER_TIERS },
+    },
+    { _id: false },
+);
 
-const shippingAddressSchema = new Schema<IShippingAddress>({
-  recipientName: { type: String, required: true },
-  street: { type: String, required: true },
-  suite: String,
-  city: { type: String, required: true },
-  state: { type: String, required: true },
-  postalCode: { type: String, required: true },
-  country: { type: String, required: true },
-}, { _id: false });
+const shippingAddressSchema = new Schema<IShippingAddress>(
+    {
+        recipientName: { type: String, required: true },
+        street: { type: String, required: true },
+        suite: String,
+        city: { type: String, required: true },
+        state: { type: String, required: true },
+        postalCode: { type: String, required: true },
+        country: { type: String, required: true },
+        phone: String,
+    },
+    { _id: false },
+);
 
-const orderItemSchema = new Schema<IOrderItem>({
-  productId: { type: String, required: true },
-  productName: { type: String, required: true },
-  sku: { type: String, required: true },
-  quantity: { type: Number, required: true },
-  unitPrice: { type: Number, required: true },
-  totalPrice: { type: Number, required: true },
-  isGatedExclusive: { type: Boolean, default: false },
-  imageUrl: String,
-}, { _id: false });
+const orderItemSchema = new Schema<IOrderItem>(
+    {
+        productId: { type: String, required: true },
+        productName: { type: String, required: true },
+        sku: { type: String, required: true },
+        quantity: { type: Number, required: true, min: 1 },
+        unitPrice: { type: Number, required: true, min: 0 },
+        totalPrice: { type: Number, required: true, min: 0 },
+        isGatedExclusive: { type: Boolean, default: false },
+        imageUrl: String,
+    },
+    { _id: false },
+);
 
-const logisticsSchema = new Schema<ILogistics>({
-  shippingNotes: String,
-  carrierName: String,
-  trackingNumber: String,
-  driverName: String,
-  driverPhone: String,
-  dispatchedAt: Date,
-  estimatedDeliveryDate: Date,
-  deliveredAt: Date,
-}, { _id: false });
+const logisticsSchema = new Schema<ILogistics>(
+    {
+        shippingNotes: String,
+        carrierName: String,
+        trackingNumber: String,
+        driverName: String,
+        driverPhone: String,
+        dispatchedAt: Date,
+        estimatedDeliveryDate: Date,
+        deliveredAt: Date,
+    },
+    { _id: false },
+);
 
-// Main schema
-const orderSchema = new Schema<IOrder>({
-  orderNumber: { type: String, required: true, unique: true },
-  storeId: { type: String, required: true },
-  storeName: String,
-  customer: customerSchema,
-  shippingAddress: shippingAddressSchema,
-  items: [orderItemSchema],
-  subtotal: { type: Number, required: true },
-  shippingFee: { type: Number, default: 0 },
-  taxAmount: { type: Number, default: 0 },
-  discountAmount: { type: Number, default: 0 },
-  totalAmount: { type: Number, required: true },
-  currency: { type: String, required: true },
-  status: {
-    type: String,
-    enum: ['Pending', 'Packed', 'On the way', 'Out_for_Delivery', 'Delivered', 'Cancelled'],
-    default: 'Pending',
-  },
-  paymentStatus: {
-    type: String,
-    enum: ['PAID', 'PENDING', 'FAILED'],
-    default: 'PENDING',
-  },
-  logistics: logisticsSchema,
-  packedAt: Date,
-  packedByUserId: String,
-}, {
-  timestamps: true,
-});
+const statusEventSchema = new Schema<IStatusEvent>(
+    {
+        status: { type: String, enum: ORDER_STATUSES, required: true },
+        at: { type: Date, required: true },
+        note: String,
+        by: String,
+    },
+    { _id: false },
+);
+
+const orderSchema = new Schema<IOrder>(
+    {
+        orderNumber: { type: String, required: true, unique: true },
+        storeId: { type: String, required: true, index: true },
+        storeName: String,
+        customer: customerSchema,
+        shippingAddress: shippingAddressSchema,
+        items: [orderItemSchema],
+        subtotal: { type: Number, required: true },
+        shippingFee: { type: Number, default: 0 },
+        taxAmount: { type: Number, default: 0 },
+        discountAmount: { type: Number, default: 0 },
+        discountPercent: { type: Number, default: 0 },
+        totalAmount: { type: Number, required: true },
+        currency: { type: String, default: 'INR' },
+        status: { type: String, enum: ORDER_STATUSES, default: 'Pending', index: true },
+        paymentStatus: { type: String, enum: ['PAID', 'PENDING', 'FAILED', 'REFUNDED'], default: 'PENDING' },
+        paymentMethod: { type: String, default: 'CASH_ON_DELIVERY' },
+        notes: String,
+        logistics: { type: logisticsSchema, default: {} },
+        statusHistory: { type: [statusEventSchema], default: [] },
+        packedAt: Date,
+        packedByUserId: String,
+    },
+    { timestamps: true },
+);
+
+orderSchema.index({ 'customer.id': 1, createdAt: -1 });
 
 export default mongoose.model<IOrder>('Order', orderSchema);

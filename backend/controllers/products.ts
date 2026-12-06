@@ -1,212 +1,146 @@
-import store from '../models/store.js'
-import product from '../models/product.js'
-import AdminUser from '../models/AdminUser.js';
+import { Response } from 'express';
+import crypto from 'crypto';
+import { z } from 'zod';
+import Product from '../models/product.js';
+import Store from '../models/store.js';
 import { AuthRequest } from '../middleware/auth.js';
-import { Response } from 'express'
 import { logAudit } from '../utils/audit.js';
+import { assertObjectId, badRequest, conflict, notFound, parseBody } from '../utils/http.js';
+import { assertStoreAccess, requireOwnerStore, storeFilter } from '../utils/scope.js';
+import { serializeProduct } from '../utils/serializers.js';
+import { uniqueSlug } from '../utils/slug.js';
 
-export async function createProduct(req: AuthRequest, res: Response) {
-    const { storeId, ...productData } = req.body;
+const money = z.coerce.number().min(0, 'Must be zero or more.').max(100_000_000);
+const count = z.coerce.number().int('Must be a whole number.').min(0, 'Must be zero or more.').max(1_000_000);
 
-    if (!storeId || !productData.name || !productData.slug || productData.price === undefined || !productData.inventory) {
-        return res.status(400).json({ message: 'Missing required fields: storeId, name, slug, price, inventory' });
+const productFields = {
+    name: z.string().trim().min(2, 'Name must be at least 2 characters.').max(120),
+    description: z.string().trim().max(2000).optional(),
+    category: z.string().trim().max(60).optional(),
+    price: money,
+    compareAtPrice: money.nullable().optional(),
+    stockQuantity: count,
+    lowStockThreshold: count.optional(),
+    sku: z.string().trim().max(40).regex(/^[A-Za-z0-9-_]*$/, 'Use letters, numbers and dashes only.').optional(),
+    gatedTier: z.enum(['PUBLIC_MEMBER', 'SILVER', 'GOLD', 'VIP_BLACK']).optional(),
+    status: z.enum(['ACTIVE', 'DRAFT', 'OUT_OF_STOCK', 'ARCHIVED']).optional(),
+    imageUrl: z.url('Enter a valid image URL.').or(z.literal('')).optional(),
+    tags: z.array(z.string().trim().max(30)).max(10).optional(),
+    isFeatured: z.boolean().optional(),
+};
+
+const createSchema = z.object({ ...productFields, storeId: z.string().optional() });
+const updateSchema = z.object({
+    ...productFields,
+    name: productFields.name.optional(),
+    price: money.optional(),
+    stockQuantity: count.optional(),
+});
+
+async function generateSku(storeName: string): Promise<string> {
+    const prefix = storeName.replace(/[^A-Za-z]/g, '').slice(0, 3).toUpperCase().padEnd(3, 'X');
+    for (let i = 0; i < 5; i++) {
+        const sku = `${prefix}-${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
+        if (!(await Product.exists({ 'inventory.sku': sku }))) return sku;
     }
+    return `${prefix}-${Date.now().toString(36).toUpperCase()}`;
+}
 
-    if (typeof productData.price !== 'number' || productData.price < 0) {
-        return res.status(400).json({ message: 'Price must be a non-negative number' });
-    }
-
-    if (!productData.inventory.stockQuantity || !productData.inventory.lowStockThreshold || !productData.inventory.sku) {
-        return res.status(400).json({ message: 'Missing required inventory fields: stockQuantity, lowStockThreshold, sku' });
-    }
-
-    if (typeof productData.inventory.stockQuantity !== 'number' || productData.inventory.stockQuantity < 0) {
-        return res.status(400).json({ message: 'Stock quantity must be a non-negative number' });
-    }
-
-    if (typeof productData.inventory.lowStockThreshold !== 'number' || productData.inventory.lowStockThreshold < 0) {
-        return res.status(400).json({ message: 'Low stock threshold must be a non-negative number' });
-    }
-
-    try {
-        let targetStoreId = storeId;
-        let storeName: string | undefined;
-
-        if (req.user?.role !== 'SUPER_ADMIN') {
-            let userStore = req.user!.assignedStoreId
-                ? await store.findById(req.user!.assignedStoreId)
-                : null;
-
-            if (!userStore) {
-                userStore = await store.findOne({ ownerEmail: { $regex: new RegExp(`^${req.user!.email}$`, 'i') } });
-                if (userStore) {
-                    await AdminUser.findByIdAndUpdate(req.user!._id, { assignedStoreId: userStore._id.toString() });
-                }
-            }
-
-            if (!userStore && storeId) {
-                const clientStore = await store.findById(storeId);
-                if (clientStore && clientStore.ownerEmail?.toLowerCase() === req.user!.email.toLowerCase()) {
-                    userStore = clientStore;
-                    await AdminUser.findByIdAndUpdate(req.user!._id, { assignedStoreId: clientStore._id.toString() });
-                }
-            }
-
-            if (!userStore) {
-                return res.status(403).json({ message: 'You are not authorized to create products' });
-            }
-            targetStoreId = userStore._id.toString();
-            storeName = userStore.name;
-        } else {
-            const existingStore = await store.findById(storeId);
-            if (!existingStore) {
-                return res.status(404).json({ message: 'Store not found' });
-            }
-            storeName = existingStore.name;
-        }
-
-        const newProduct = new product({
-            storeId: targetStoreId,
-            storeName,
-            ...productData
-        });
-
-        await newProduct.save();
-
-        logAudit('PRODUCT_CREATED', newProduct._id.toString(), req.user!.role, {
-            storeId: targetStoreId,
-            name: productData.name,
-            price: productData.price,
-        });
-
-        res.status(201).json({ message: 'Product created successfully.', productId: newProduct._id });
-    } catch (error) {
-        console.error('Error creating product:', error);
-        res.status(500).json({ message: 'Server error while creating product.' });
+async function assertSkuFree(sku: string, exceptId?: string) {
+    const existing = await Product.findOne({ 'inventory.sku': sku.toUpperCase() }).select('_id');
+    if (existing && existing._id.toString() !== exceptId) {
+        throw conflict(`SKU ${sku.toUpperCase()} is already in use.`);
     }
 }
 
 export async function getProduct(req: AuthRequest, res: Response) {
-    try {
-        if (!req.user) {
-            return res.status(401).json({ message: 'Not authorized to access this route' });
-        }
+    const filter = await storeFilter(req.user!, req.query.storeId);
+    const products = await Product.find(filter).sort({ createdAt: -1 });
+    res.json({ products: products.map(serializeProduct) });
+}
 
-        let products;
+export async function createProduct(req: AuthRequest, res: Response) {
+    const body = parseBody(createSchema, req.body);
+    const user = req.user!;
 
-        if (req.user.role === 'SUPER_ADMIN') {
-            products = await product.find();
-        } else {
-            const storeIdForUser = req.user!.assignedStoreId;
-            if (storeIdForUser) {
-                products = await product.find({ storeId: storeIdForUser });
-            } else {
-                const userStore = await store.findOne({ ownerEmail: { $regex: new RegExp(`^${req.user!.email}$`, 'i') } });
-                if (!userStore) {
-                    return res.status(404).json({ message: 'No store found for this user' });
-                }
-                if (!req.user!.assignedStoreId) {
-                    await AdminUser.findByIdAndUpdate(req.user!._id, { assignedStoreId: userStore._id.toString() });
-                }
-                products = await product.find({ storeId: userStore._id.toString() });
-            }
-        }
-
-        res.status(200).json({ products });
-    } catch (error) {
-        console.error('Error fetching products:', error);
-        res.status(500).json({ message: 'Server error while fetching products.' });
+    let storeId: string;
+    if (user.role === 'SUPER_ADMIN') {
+        if (!body.storeId) throw badRequest('Choose the store this product belongs to.');
+        storeId = assertObjectId(body.storeId, 'store id');
+        await assertStoreAccess(user, storeId);
+    } else {
+        storeId = await requireOwnerStore(user);
     }
+
+    const store = await Store.findById(storeId);
+    if (!store) throw notFound('Store not found.');
+
+    const sku = body.sku ? body.sku.toUpperCase() : await generateSku(store.name);
+    await assertSkuFree(sku);
+
+    const product = await Product.create({
+        storeId,
+        storeName: store.name,
+        name: body.name,
+        slug: await uniqueSlug(Product, `${store.slug}-${body.name}`),
+        description: body.description || '',
+        category: body.category || 'General',
+        price: body.price,
+        compareAtPrice: body.compareAtPrice ?? undefined,
+        inventory: {
+            stockQuantity: body.stockQuantity,
+            lowStockThreshold: body.lowStockThreshold ?? 5,
+            sku,
+        },
+        status: body.status || 'ACTIVE',
+        gatedTier: body.gatedTier || 'PUBLIC_MEMBER',
+        images: body.imageUrl ? [body.imageUrl] : [],
+        tags: body.tags || [],
+        isFeatured: body.isFeatured ?? false,
+    });
+
+    logAudit('PRODUCT_CREATED', product._id.toString(), user.role, { storeId, name: product.name });
+    res.status(201).json({ message: 'Product created.', product: serializeProduct(product), productId: product._id });
 }
 
 export async function updateProduct(req: AuthRequest, res: Response) {
-    const { productId } = req.params;
-    const updates = req.body;
+    const productId = assertObjectId(req.params.productId, 'product id');
+    const body = parseBody(updateSchema, req.body);
 
-    if (!productId) {
-        return res.status(400).json({ message: 'Product ID is required' });
+    const product = await Product.findById(productId);
+    if (!product) throw notFound('Product not found.');
+    await assertStoreAccess(req.user!, product.storeId);
+
+    if (body.name !== undefined) product.name = body.name;
+    if (body.description !== undefined) product.description = body.description;
+    if (body.category !== undefined) product.category = body.category || 'General';
+    if (body.price !== undefined) product.price = body.price;
+    if (body.compareAtPrice !== undefined) product.compareAtPrice = body.compareAtPrice ?? undefined;
+    if (body.stockQuantity !== undefined) product.inventory.stockQuantity = body.stockQuantity;
+    if (body.lowStockThreshold !== undefined) product.inventory.lowStockThreshold = body.lowStockThreshold;
+    if (body.sku !== undefined && body.sku) {
+        await assertSkuFree(body.sku, productId);
+        product.inventory.sku = body.sku.toUpperCase();
     }
+    if (body.gatedTier !== undefined) product.gatedTier = body.gatedTier;
+    if (body.status !== undefined) product.status = body.status;
+    if (body.imageUrl !== undefined) product.images = body.imageUrl ? [body.imageUrl] : [];
+    if (body.tags !== undefined) product.tags = body.tags;
+    if (body.isFeatured !== undefined) product.isFeatured = body.isFeatured;
+    product.markModified('inventory');
+    await product.save();
 
-    try {
-        const existingProduct = await product.findById(productId);
-        if (!existingProduct) {
-            return res.status(404).json({ message: 'Product not found' });
-        }
-
-        if (req.user?.role !== 'SUPER_ADMIN') {
-            let userStore: any = null;
-            if (req.user!.assignedStoreId) {
-                userStore = await store.findById(req.user!.assignedStoreId);
-            }
-            if (!userStore) {
-                userStore = await store.findOne({ ownerEmail: { $regex: new RegExp(`^${req.user!.email}$`, 'i') } });
-            }
-            if (!userStore || existingProduct.storeId !== userStore._id.toString()) {
-                return res.status(403).json({ message: 'You are not authorized to update this product' });
-            }
-        }
-
-        const allowedFields = ['name', 'slug', 'description', 'category', 'price', 'compareAtPrice', 'costPrice', 'inventory', 'status', 'gatedTier', 'images', 'tags', 'isFeatured'];
-        const filteredUpdates: any = {};
-        for (const field of allowedFields) {
-            if (field in updates) {
-                filteredUpdates[field] = updates[field];
-            }
-        }
-
-        const updatedProduct = await product.findByIdAndUpdate(
-            productId,
-            { $set: filteredUpdates },
-            { new: true }
-        );
-
-        logAudit('PRODUCT_UPDATED', productId, req.user!.role, {
-            fields: Object.keys(filteredUpdates),
-        });
-
-        res.status(200).json({ message: 'Product updated successfully.', product: updatedProduct });
-    } catch (error) {
-        console.error('Error updating product:', error);
-        res.status(500).json({ message: 'Server error while updating product.' });
-    }
+    logAudit('PRODUCT_UPDATED', productId, req.user!.role, { fields: Object.keys(body) });
+    res.json({ message: 'Product updated.', product: serializeProduct(product) });
 }
 
 export async function deleteProduct(req: AuthRequest, res: Response) {
-    const { productId } = req.params;
+    const productId = assertObjectId(req.params.productId, 'product id');
+    const product = await Product.findById(productId);
+    if (!product) throw notFound('Product not found.');
+    await assertStoreAccess(req.user!, product.storeId);
 
-    if (!productId) {
-        return res.status(400).json({ message: 'Product ID is required' });
-    }
-
-    try {
-        const existingProduct = await product.findById(productId);
-        if (!existingProduct) {
-            return res.status(404).json({ message: 'Product not found' });
-        }
-
-        if (req.user?.role !== 'SUPER_ADMIN') {
-            let userStore: any = null;
-            if (req.user!.assignedStoreId) {
-                userStore = await store.findById(req.user!.assignedStoreId);
-            }
-            if (!userStore) {
-                userStore = await store.findOne({ ownerEmail: { $regex: new RegExp(`^${req.user!.email}$`, 'i') } });
-            }
-            if (!userStore || existingProduct.storeId !== userStore._id.toString()) {
-                return res.status(403).json({ message: 'You are not authorized to delete this product' });
-            }
-        }
-
-        await product.findByIdAndDelete(productId);
-
-        logAudit('PRODUCT_DELETED', productId, req.user!.role, {
-            storeId: existingProduct.storeId,
-            name: existingProduct.name,
-        });
-
-        res.status(200).json({ message: 'Product deleted successfully.' });
-    } catch (error) {
-        console.error('Error deleting product:', error);
-        res.status(500).json({ message: 'Server error while deleting product.' });
-    }
+    await product.deleteOne();
+    logAudit('PRODUCT_DELETED', productId, req.user!.role, { storeId: product.storeId, name: product.name });
+    res.json({ message: 'Product deleted.' });
 }

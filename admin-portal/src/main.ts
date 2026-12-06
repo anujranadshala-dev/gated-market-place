@@ -4,7 +4,4 @@ import { AppComponent } from './app/app.component';
 import { appConfig } from './app/app.config';
 import './index.css';
 
-bootstrapApplication(AppComponent, appConfig).catch((err) =>
-  console.error('Failed to bootstrap Angular Zoneless application:', err)
-);
-
+bootstrapApplication(AppComponent, appConfig).catch((err) => console.error('Failed to start the admin console:', err));

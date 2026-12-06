@@ -1,93 +1,119 @@
-import bcrypt from 'bcryptjs';
-import crypto from 'crypto';
+import { beforeAll, describe, expect, it } from 'vitest';
+import jwt from 'jsonwebtoken';
+import AdminUser from '../models/AdminUser.js';
+import ClientUser from '../models/clientUser.js';
+import { resetDemoData } from '../seed/demoData.js';
+import { adminAgent, agent, demo, shopperAgent } from './helpers.js';
 
-describe('Authentication Security', () => {
-  describe('Password hashing', () => {
-    it('should hash passwords with bcrypt', async () => {
-      const password = 'TestPassword123!';
-      const salt = await bcrypt.genSalt(10);
-      const hash = await bcrypt.hash(password, salt);
-      
-      expect(hash).not.toBe(password);
-      expect(hash.length).toBeGreaterThan(0);
+beforeAll(async () => {
+    await resetDemoData();
+});
+
+describe('platform meta', () => {
+    it('advertises demo accounts once the demo is seeded', async () => {
+        const res = await agent().get('/api/meta');
+        expect(res.status).toBe(200);
+        expect(res.body.demoMode).toBe(true);
+        expect(res.body.demoAccounts.superAdmin).toBe(demo.superAdmin.email);
     });
 
-    it('should verify hashed passwords correctly', async () => {
-      const password = 'TestPassword123!';
-      const salt = await bcrypt.genSalt(10);
-      const hash = await bcrypt.hash(password, salt);
-      
-      const isMatch = await bcrypt.compare(password, hash);
-      expect(isMatch).toBe(true);
+    it('answers unknown API routes with JSON 404', async () => {
+        const res = await agent().get('/api/does-not-exist');
+        expect(res.status).toBe(404);
+        expect(res.body.message).toMatch(/No API route/);
+    });
+});
+
+describe('admin authentication', () => {
+    it('signs in with valid credentials and returns the profile', async () => {
+        const admin = await adminAgent(demo.superAdmin.email);
+        expect(admin.user.role).toBe('SUPER_ADMIN');
+        const me = await admin.get('/api/me');
+        expect(me.status).toBe(200);
+        expect(me.body.user.email).toBe(demo.superAdmin.email);
     });
 
-    it('should reject incorrect passwords', async () => {
-      const password = 'TestPassword123!';
-      const wrongPassword = 'WrongPassword456!';
-      const salt = await bcrypt.genSalt(10);
-      const hash = await bcrypt.hash(password, salt);
-      
-      const isMatch = await bcrypt.compare(wrongPassword, hash);
-      expect(isMatch).toBe(false);
-    });
-  });
-
-  describe('Crypto utilities', () => {
-    it('should generate random bytes', () => {
-      const token1 = crypto.randomBytes(32).toString('hex');
-      const token2 = crypto.randomBytes(32).toString('hex');
-      
-      expect(token1).not.toBe(token2);
-      expect(token1.length).toBe(64);
+    it('rejects a wrong password with a generic message', async () => {
+        const res = await agent().post('/api/login').send({ email: demo.superAdmin.email, password: 'nope' });
+        expect(res.status).toBe(401);
+        expect(res.body.message).toBe('Incorrect email or password.');
     });
 
-    it('should create consistent SHA-256 hashes', () => {
-      const input = 'test-input';
-      const hash1 = crypto.createHash('sha256').update(input).digest('base64');
-      const hash2 = crypto.createHash('sha256').update(input).digest('base64');
-      
-      expect(hash1).toBe(hash2);
-    });
-  });
-
-  describe('Email validation', () => {
-    const gmailRegex = /^[^\s@]+@gmail\.com$/;
-
-    it('should accept valid Gmail addresses', () => {
-      expect(gmailRegex.test('user@gmail.com')).toBe(true);
-      expect(gmailRegex.test('test.user@gmail.com')).toBe(true);
+    it('validates input before touching the database', async () => {
+        const res = await agent().post('/api/login').send({ email: 'not-an-email', password: 'x' });
+        expect(res.status).toBe(400);
+        expect(res.body.message).toMatch(/valid email/);
     });
 
-    it('should reject non-Gmail addresses', () => {
-      expect(gmailRegex.test('user@yahoo.com')).toBe(false);
-      expect(gmailRegex.test('user@example.com')).toBe(false);
-      expect(gmailRegex.test('user@gmail.co')).toBe(false);
+    it('public sign-up always creates a store owner, even if SUPER_ADMIN is requested', async () => {
+        const res = await agent()
+            .post('/api/register')
+            .send({ name: 'Mallory', email: 'mallory@example.com', password: 'longpassword1', role: 'SUPER_ADMIN' });
+        expect(res.status).toBe(201);
+        const created = await AdminUser.findOne({ email: 'mallory@example.com' });
+        expect(created?.role).toBe('STORE_OWNER');
     });
 
-    it('should reject invalid formats', () => {
-      expect(gmailRegex.test('invalid')).toBe(false);
-      expect(gmailRegex.test('@gmail.com')).toBe(false);
-      expect(gmailRegex.test('user@')).toBe(false);
-    });
-  });
-
-  describe('Role normalization', () => {
-    it('should normalize SUPER_ADMIN correctly', () => {
-      const role = 'SUPER_ADMIN' as string;
-      const normalized = role === 'SUPER_ADMIN' ? 'SUPER_ADMIN' : 'STORE_OWNER';
-      expect(normalized).toBe('SUPER_ADMIN');
+    it('locks a real account after five failed attempts', async () => {
+        await agent().post('/api/register').send({ name: 'Locky', email: 'locky@example.com', password: 'longpassword1' });
+        for (let i = 0; i < 5; i++) {
+            await agent().post('/api/login').send({ email: 'locky@example.com', password: 'wrong-password' });
+        }
+        const res = await agent().post('/api/login').send({ email: 'locky@example.com', password: 'longpassword1' });
+        expect(res.status).toBe(403);
+        expect(res.body.message).toMatch(/Too many failed attempts/);
     });
 
-    it('should normalize any non-SUPER_ADMIN to STORE_OWNER', () => {
-      const role = 'STORE_OWNER' as string;
-      const normalized = role === 'SUPER_ADMIN' ? 'SUPER_ADMIN' : 'STORE_OWNER';
-      expect(normalized).toBe('STORE_OWNER');
+    it('does not accept a refresh token as an access token', async () => {
+        const user = await AdminUser.findOne({ email: demo.superAdmin.email });
+        const refresh = jwt.sign({ userId: user!._id.toString(), type: 'admin_refresh' }, process.env.JWT_SECRET!);
+        const res = await agent().get('/api/me').set('Cookie', `token=${refresh}`);
+        expect(res.status).toBe(401);
     });
 
-    it('should reject arbitrary roles', () => {
-      const arbitraryRole = 'HACKER' as string;
-      const normalized = arbitraryRole === 'SUPER_ADMIN' ? 'SUPER_ADMIN' : 'STORE_OWNER';
-      expect(normalized).toBe('STORE_OWNER');
+    it('issues a fresh session from the refresh cookie', async () => {
+        const admin = await adminAgent(demo.owners.maison.email);
+        const res = await admin.agent.post('/api/refresh');
+        expect(res.status).toBe(200);
+        expect(res.body.user.role).toBe('STORE_OWNER');
     });
-  });
+
+    it('requires a CSRF token for admin writes', async () => {
+        const admin = await adminAgent(demo.owners.maison.email);
+        const res = await admin.agent.post('/api/products').send({ name: 'No token', price: 10, stockQuantity: 1 });
+        expect(res.status).toBe(403);
+    });
+
+    it('protects demo accounts from password changes', async () => {
+        const admin = await adminAgent(demo.superAdmin.email);
+        const res = await admin.put('/api/me/password', { currentPassword: 'Demo@1234', newPassword: 'something-new-1' });
+        expect(res.status).toBe(403);
+    });
+});
+
+describe('shopper authentication', () => {
+    it('signs in with username or email', async () => {
+        const byName = await shopperAgent('aanya');
+        expect(byName.user.tier).toBe('BRONZE');
+        const byEmail = await shopperAgent(demo.shoppers.gold.email.toUpperCase());
+        expect(byEmail.user.tier).toBe('GOLD');
+    });
+
+    it('blocks revoked shoppers at login and on existing sessions', async () => {
+        const shopper = await shopperAgent('rohan');
+        await ClientUser.updateOne({ username: 'rohan' }, { status: 'Revoked' });
+
+        const me = await shopper.agent.get('/api/client/me');
+        expect(me.status).toBe(403);
+        const login = await agent().post('/api/client/login').send({ usernameOrEmail: 'rohan', password: 'Demo@1234' });
+        expect(login.status).toBe(403);
+
+        await ClientUser.updateOne({ username: 'rohan' }, { status: 'Active' });
+    });
+
+    it('keeps admin and shopper sessions separate', async () => {
+        const shopper = await shopperAgent('meera');
+        const res = await shopper.agent.get('/api/me');
+        expect(res.status).toBe(401);
+    });
 });

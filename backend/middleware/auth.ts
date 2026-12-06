@@ -1,55 +1,43 @@
 import { Request, Response, NextFunction } from 'express';
-import jwt from 'jsonwebtoken';
-import AdminUser, { IAdminUser } from '../models/AdminUser.js';
+import AdminUser, { AdminRole, IAdminUser } from '../models/AdminUser.js';
+import { COOKIE_NAMES, verifyToken } from '../utils/tokens.js';
 
-// Extend Express Request interface to include a user property
 export interface AuthRequest extends Request {
     user?: IAdminUser;
 }
 
-export const protect = async (req: AuthRequest, res: Response, next: NextFunction) => {
-    const token = req.cookies.token;
+export const SUPER_ADMIN_ROLE = 'SUPER_ADMIN';
 
-    if (!token) {
-        return res.status(401).json({ message: 'Not authorized to access this route' });
+export const protect = async (req: AuthRequest, res: Response, next: NextFunction) => {
+    const payload = verifyToken(req.cookies?.[COOKIE_NAMES.admin.access], 'admin_access');
+    if (!payload) {
+        return res.status(401).json({ message: 'Your session has expired. Please sign in again.' });
     }
 
     try {
-        if (!process.env.JWT_SECRET) {
-            throw new Error('Server configuration error: JWT secret is missing.');
+        const user = await AdminUser.findById(payload.userId);
+        if (!user) {
+            return res.status(401).json({ message: 'Account not found. Please sign in again.' });
         }
-        const decoded = jwt.verify(token, process.env.JWT_SECRET) as jwt.JwtPayload;
-
-        req.user = await AdminUser.findById(decoded.userId).select('-password');
-        if (!req.user) {
-             return res.status(401).json({ message: 'Not authorized, user not found' });
-        }
-
+        req.user = user;
         next();
-    } catch {
-        return res.status(401).json({ message: 'Not authorized to access this route' });
+    } catch (error) {
+        next(error);
     }
 };
 
-// Grant access to specific roles.
-// Omnipotent Super Admin override: a SUPER_ADMIN bypasses all role restrictions
-// and is always authorized, regardless of the roles passed to `authorize`.
-export const SUPER_ADMIN_ROLE = 'SUPER_ADMIN';
-
-export const authorize = (...roles: string[]) => {
+/**
+ * Restricts a route to the given roles. A SUPER_ADMIN may use every admin route;
+ * data ownership for store owners is enforced inside the controllers.
+ */
+export const authorize = (...roles: AdminRole[]) => {
     return (req: AuthRequest, res: Response, next: NextFunction) => {
         if (!req.user) {
-            return res.status(401).json({ message: 'Not authenticated to access this route' });
+            return res.status(401).json({ message: 'Please sign in.' });
         }
-
-        if (req.user.role === SUPER_ADMIN_ROLE) {
+        if (req.user.role === SUPER_ADMIN_ROLE || roles.includes(req.user.role)) {
             return next();
         }
-
-        if (!roles.includes(req.user.role)) {
-            return res.status(403).json({ message: `User role ${req.user.role} is not authorized to access this route` });
-        }
-
-        next();
+        return res.status(403).json({ message: 'Your role is not allowed to do this.' });
     };
 };

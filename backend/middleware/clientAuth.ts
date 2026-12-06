@@ -1,45 +1,28 @@
 import { Request, Response, NextFunction } from 'express';
-import jwt from 'jsonwebtoken';
-import ClientUser from '../models/clientUser.js';
+import ClientUser, { IClientUser } from '../models/clientUser.js';
+import { COOKIE_NAMES, verifyToken } from '../utils/tokens.js';
 
 export interface ClientAuthRequest extends Request {
-    clientUser?: {
-        userId: string;
-        username: string;
-        email: string;
-        fullName: string;
-        role: string;
-    };
+    client?: IClientUser;
 }
 
 export const clientProtect = async (req: ClientAuthRequest, res: Response, next: NextFunction) => {
-    const token = req.cookies.clientToken;
-
-    if (!token) {
-        return res.status(401).json({ message: 'Not authorized to access this route' });
+    const payload = verifyToken(req.cookies?.[COOKIE_NAMES.client.access], 'client_access');
+    if (!payload) {
+        return res.status(401).json({ message: 'Your session has expired. Please sign in again.' });
     }
 
     try {
-        if (!process.env.JWT_SECRET) {
-            throw new Error('Server configuration error: JWT secret is missing.');
-        }
-        const decoded = jwt.verify(token, process.env.JWT_SECRET) as jwt.JwtPayload;
-
-        const user = await ClientUser.findById(decoded.userId).select('-password');
+        const user = await ClientUser.findById(payload.userId);
         if (!user) {
-             return res.status(401).json({ message: 'Not authorized, user not found' });
+            return res.status(401).json({ message: 'Account not found. Please sign in again.' });
         }
-
-        req.clientUser = {
-            userId: user._id.toString(),
-            username: user.username,
-            email: user.email,
-            fullName: user.fullName,
-            role: 'SHOP_USER',
-        };
-
+        if (user.status === 'Revoked') {
+            return res.status(403).json({ message: 'Your access has been revoked by the store.' });
+        }
+        req.client = user;
         next();
-    } catch {
-        return res.status(401).json({ message: 'Not authorized to access this route' });
+    } catch (error) {
+        next(error);
     }
 };

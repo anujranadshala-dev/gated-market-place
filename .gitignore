@@ -21,3 +21,7 @@ coverage/
 # OS files
 .DS_Store
 *.log
+# Deployment / tooling caches
+.vercel/
+.ngc-out/
+.angular/

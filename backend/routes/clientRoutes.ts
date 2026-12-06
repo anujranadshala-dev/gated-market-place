@@ -1,68 +1,54 @@
 import { Router } from 'express';
+import { rateLimit } from 'express-rate-limit';
 import {
+    addClientAddress,
+    changeClientPassword,
     clientLogin,
     clientLogout,
-    getClientMe,
-    updateClientProfile,
-    changeClientPassword,
-    addClientAddress,
-    updateClientAddress,
     deleteClientAddress,
+    getClientMe,
+    refreshClientToken,
     setDefaultClientAddress,
-    refreshClientToken
+    updateClientAddress,
+    updateClientProfile,
 } from '../controllers/clientAuth.js';
+import { cancelClientOrder, createClientOrder, getClientOrders, quoteClientOrder } from '../controllers/clientOrder.js';
+import { getClientProducts, getClientStores } from '../controllers/clientStore.js';
 import { clientProtect } from '../middleware/clientAuth.js';
-import {
-    getClientStores
-} from '../controllers/clientStore.js';
-import {
-    getClientProducts
-} from '../controllers/clientProduct.js';
-import {
-    getClientOrders,
-    createClientOrder
-} from '../controllers/clientOrder.js';
-import {rateLimit} from 'express-rate-limit';
+import { isTest } from '../utils/config.js';
+import { asyncHandler as h } from '../utils/http.js';
 
 const router = Router();
 
 const loginLimiter = rateLimit({
     windowMs: 15 * 60 * 1000,
-    max: 5,
-    message: { message: 'Too many login attempts, please try again after 15 minutes.' },
-    standardHeaders: true,
+    limit: isTest ? 1000 : 20,
+    skipSuccessfulRequests: true,
+    message: { message: 'Too many failed sign-in attempts. Please wait 15 minutes and try again.' },
+    standardHeaders: 'draft-7',
     legacyHeaders: false,
 });
 
-const refreshLimiter = rateLimit({
-    windowMs: 15 * 60 * 1000,
-    max: 10,
-    message: { message: 'Too many token refresh attempts, please try again after 15 minutes.' },
-    standardHeaders: true,
-    legacyHeaders: false,
-});
+// Public
+router.post('/login', loginLimiter, h(clientLogin));
+router.post('/logout', h(clientLogout));
+router.post('/refresh', h(refreshClientToken));
 
-router.post('/refresh', refreshLimiter, refreshClientToken);
+// Account
+router.get('/me', clientProtect, h(getClientMe));
+router.put('/profile', clientProtect, h(updateClientProfile));
+router.put('/password', clientProtect, h(changeClientPassword));
+router.post('/addresses', clientProtect, h(addClientAddress));
+router.put('/addresses/:id', clientProtect, h(updateClientAddress));
+router.delete('/addresses/:id', clientProtect, h(deleteClientAddress));
+router.put('/addresses/:id/default', clientProtect, h(setDefaultClientAddress));
 
-// Public routes
-router.post('/login', loginLimiter, clientLogin);
-router.post('/logout', clientLogout);
-
-// Protected client user routes
-router.get('/me', clientProtect, getClientMe);
-router.put('/profile', clientProtect, updateClientProfile);
-router.put('/password', clientProtect, changeClientPassword);
-
-// Address routes
-router.post('/addresses', clientProtect, addClientAddress);
-router.put('/addresses/:id', clientProtect, updateClientAddress);
-router.delete('/addresses/:id', clientProtect, deleteClientAddress);
-router.put('/addresses/:id/default', clientProtect, setDefaultClientAddress);
-
-// Client data routes
-router.get('/stores', clientProtect, getClientStores);
-router.get('/products', clientProtect, getClientProducts);
-router.get('/orders', clientProtect, getClientOrders);
-router.post('/orders', clientProtect, createClientOrder);
+// Shopping
+router.get('/stores', clientProtect, h(getClientStores));
+router.get('/products', clientProtect, h(getClientProducts));
+router.get('/orders', clientProtect, h(getClientOrders));
+router.post('/orders/quote', clientProtect, h(quoteClientOrder));
+router.post('/orders', clientProtect, h(createClientOrder));
+router.post('/orders/:orderId/cancel', clientProtect, h(cancelClientOrder));
 
 export default router;

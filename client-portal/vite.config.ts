@@ -1,41 +1,26 @@
 import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
-import path from 'path';
-import {defineConfig, loadEnv} from 'vite';
+import { defineConfig, loadEnv } from 'vite';
 
-export default defineConfig(({mode}) => {
-  const env = loadEnv(mode, process.cwd());
+export default defineConfig(({ mode }) => {
+  const env = loadEnv(mode, process.cwd(), '');
+  // Same-origin "/api" in development and preview, exactly like the Vercel rewrite in production.
+  const proxy = { '/api': { target: env.VITE_DEV_API_TARGET || 'http://localhost:5000', changeOrigin: true } };
   return {
     plugins: [react(), tailwindcss()],
-    resolve: {
-      alias: {
-        '@': path.resolve(__dirname, '.'),
-      },
-    },
     build: {
-      chunkSizeWarningLimit: 1000,
+      target: 'es2022',
       rollupOptions: {
         output: {
           manualChunks: {
-            'react-core': ['react', 'react-dom', 'react-router-dom'],
-            'redux': ['@reduxjs/toolkit', 'react-redux'],
-            'ui': ['lucide-react', 'motion', 'canvas-confetti'],
+            react: ['react', 'react-dom', 'react-router-dom'],
+            redux: ['@reduxjs/toolkit', 'react-redux'],
+            ui: ['lucide-react', 'motion'],
           },
         },
       },
     },
-    server: {
-      // HMR is disabled in AI Studio via DISABLE_HMR env var.
-      // Do not modify—file watching is disabled to prevent flickering during agent edits.
-      hmr: process.env.DISABLE_HMR !== 'true',
-      // Disable file watching when DISABLE_HMR is true to save CPU during agent edits.
-      watch: process.env.DISABLE_HMR === 'true' ? null : {},
-      proxy: {
-        '/api': {
-          target: process.env.VITE_API_BASE_URL?.replace('/api', '') || 'http://localhost:5000',
-          changeOrigin: true,
-        },
-      },
-    },
+    server: { port: 3001, proxy },
+    preview: { port: 3001, proxy },
   };
 });

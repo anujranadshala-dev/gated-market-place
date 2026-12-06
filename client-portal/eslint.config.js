@@ -32,6 +32,7 @@ export default [
         rules: {
             ...tsPlugin.configs['recommended'].rules,
             ...reactPlugin.configs['recommended'].rules,
+            ...reactPlugin.configs['jsx-runtime'].rules,
             ...reactHooks.configs['recommended'].rules,
             '@typescript-eslint/no-explicit-any': 'warn',
             'react/prop-types': 'off',
