@@ -7,10 +7,11 @@ import mongoSanitize from 'express-mongo-sanitize';
 import { rateLimit } from 'express-rate-limit';
 import connectDB from './db.js';
 import adminClientRoutes from './routes/adminClientRoutes.js';
+import { razorpayWebhook } from './controllers/clientPayment.js';
 import clientRoutes from './routes/clientRoutes.js';
 import adminRoutes from './routes/route.js';
 import { config, isTest } from './utils/config.js';
-import { HttpError } from './utils/http.js';
+import { asyncHandler, HttpError } from './utils/http.js';
 
 const app = express();
 
@@ -27,7 +28,15 @@ app.use(
     }),
 );
 app.use(helmet({ crossOriginResourcePolicy: { policy: 'same-site' } }));
-app.use(express.json({ limit: '50kb' }));
+app.use(
+    express.json({
+        limit: '50kb',
+        // Webhook signatures are computed over the exact bytes Razorpay sent.
+        verify: (req, _res, buf) => {
+            if ((req as Request).originalUrl?.startsWith('/api/payments/razorpay/webhook')) (req as Request & { rawBody?: Buffer }).rawBody = buf;
+        },
+    }),
+);
 app.use(cookieParser());
 app.use(mongoSanitize());
 
@@ -60,6 +69,7 @@ app.use('/api', async (_req, _res, next) => {
     }
 });
 
+app.post('/api/payments/razorpay/webhook', asyncHandler(razorpayWebhook));
 app.use('/api/admin', adminClientRoutes);
 app.use('/api/client', clientRoutes);
 app.use('/api', adminRoutes);

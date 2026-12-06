@@ -23,7 +23,11 @@ const STATUS_STYLE: Record<OrderStatus, string> = {
   Cancelled: 'bg-rose-100 text-rose-700 dark:bg-rose-400/15 dark:text-rose-300',
 };
 
-export function StatusPill({ status }: { status: OrderStatus }) {
+/** `awaitingPayment`: an online order whose payment has not gone through yet. */
+export function StatusPill({ status, awaitingPayment = false }: { status: OrderStatus; awaitingPayment?: boolean }) {
+  if (awaitingPayment && status === 'Pending') {
+    return <span className="chip whitespace-nowrap bg-orange-100 text-orange-800 dark:bg-orange-400/15 dark:text-orange-300">Awaiting payment</span>;
+  }
   return <span className={`chip whitespace-nowrap ${STATUS_STYLE[status]}`}>{STATUS_LABEL[status]}</span>;
 }
 

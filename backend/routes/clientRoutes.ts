@@ -13,6 +13,7 @@ import {
     updateClientProfile,
 } from '../controllers/clientAuth.js';
 import { cancelClientOrder, createClientOrder, getClientOrders, quoteClientOrder } from '../controllers/clientOrder.js';
+import { abandonRazorpayCheckout, verifyRazorpayPayment } from '../controllers/clientPayment.js';
 import { getClientProducts, getClientStores } from '../controllers/clientStore.js';
 import { clientProtect } from '../middleware/clientAuth.js';
 import { isTest } from '../utils/config.js';
@@ -50,5 +51,9 @@ router.get('/orders', clientProtect, h(getClientOrders));
 router.post('/orders/quote', clientProtect, h(quoteClientOrder));
 router.post('/orders', clientProtect, h(createClientOrder));
 router.post('/orders/:orderId/cancel', clientProtect, h(cancelClientOrder));
+
+// Online payments (Razorpay)
+router.post('/payments/razorpay/verify', clientProtect, h(verifyRazorpayPayment));
+router.post('/payments/razorpay/cancel', clientProtect, h(abandonRazorpayCheckout));
 
 export default router;

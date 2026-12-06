@@ -37,7 +37,8 @@ Both portals use Tailwind CSS 4, support light and dark mode, and work on mobile
 **Shoppers** (React)
 - Invitation-only access: a shopper sees only the stores that invited them, and a suspended store disappears.
 - Four tiers: Bronze → Silver (₹2.5L lifetime spend) → Gold (₹10L) → VIP Black (by invitation). Tiers bring 0/5/10/15% member pricing, free shipping from Gold, and access to locked products. Promotions happen automatically and tiers never go down.
-- A bag that spans several stores, with checkout totals computed by the server, saved addresses, UPI/card/cash on delivery (simulated) and order notes.
+- A bag that spans several stores, with checkout totals computed by the server, saved addresses and order notes.
+- **Razorpay payments** (UPI, cards, netbanking) in test or live mode, or cash on delivery. Without Razorpay keys, UPI and card payments are simulated so the demo works with zero setup.
 - Order tracking with a progress bar, carrier and tracking number, and full status history. Shoppers can cancel until an order is packed; cancelling restores stock and lifetime spend.
 - First sign-in forces a password change away from the one-time password. Shoppers can edit their profile, manage addresses and use dark mode.
 
@@ -67,6 +68,9 @@ flowchart LR
     A -- "/api/* rewrite<br/>(first-party cookies)" --> API
     C -- "GET /api/demo/reset" --> API
     API --> DB[("MongoDB Atlas")]
+    S -. "Checkout.js" .-> RZP["Razorpay"]
+    API -- "orders · refunds" --> RZP
+    RZP -- "webhook" --> API
 ```
 
 **Decisions worth noting**
@@ -75,6 +79,7 @@ flowchart LR
 - **The server is the source of truth for money.** The browser sends only product IDs and quantities. Prices, tier discounts, 18% GST and shipping are computed server-side. Stock is reserved atomically and rolled back if any line fails.
 - **Role and tenant isolation is enforced on every query.** Store owners are scoped to their own store. Shoppers see only their invited stores and their own orders. Each order transition is limited to the role that owns that step (owner: pack; platform: dispatch and deliver).
 - **A safe public demo.** Demo accounts can't be locked out, can't change their passwords, and can't be deleted. The demo admin sees only demo stores, never real data. Anything a visitor creates is flagged as sandbox data, and a daily Vercel Cron job wipes it and reseeds.
+- **Payments are verified on the server.** Checkout places the store orders with stock held and payment pending, then opens one Razorpay order for the total. An order only becomes *Paid* when the server verifies Razorpay's HMAC signature, and only then does it count toward lifetime spend and tier promotion. A webhook confirms payments even if the browser closes mid-payment. Closed or failed checkouts release their stock immediately, and unpaid ones expire after 30 minutes. Cancelling a paid order refunds that order's share through Razorpay. Stores can't pack an order until it's paid.
 - **Security basics.** Helmet, CSRF tokens on console mutations, login rate limiting with account lockout, bcrypt hashing (legacy hashes upgrade on login), Zod validation on every input, and a clean JSON error shape.
 
 ## Run it locally
@@ -134,6 +139,16 @@ Sign in with the username (or the email in brackets).
 | **Orders** | 19 across the last two weeks, covering every status: Pending, Packed, Out for delivery (with carrier and tracking number), Delivered and Cancelled. Payments are a mix of UPI, card and cash on delivery |
 | **Dashboards** | Two weeks of revenue for the charts. Each owner has orders to pack, and the admin's logistics board has cards in every column |
 
+### Razorpay test payments
+
+Online payments switch on when the backend has Razorpay **test** keys (see [Payments](#payments-razorpay)). Checkout then offers **Pay online** and shows these test details. No real money moves.
+
+| Method | Test details |
+|---|---|
+| UPI | `success@razorpay` (pays) · `failure@razorpay` (fails) |
+| Card | `4111 1111 1111 1111`, any future expiry, any CVV, OTP `1234` if asked |
+| Netbanking | Pick any bank, then choose **Success** or **Failure** |
+
 ### Good test runs
 
 1. **Full order lifecycle:** order as `meera` → pack it as `owner@maisonnoir.example` (Orders → To pack) → dispatch and deliver it as `admin@gatedpulse.example` (Logistics) → watch the tracker update in Meera's Orders tab.
@@ -142,6 +157,7 @@ Sign in with the username (or the email in brackets).
 4. **Cancellation:** cancel a *Placed* order as a shopper. Stock returns and lifetime spend goes back down. Orders that are already packed can't be cancelled.
 5. **Invitations:** as a store owner, invite a customer (Customers → Invite). The one-time credentials it shows work in the shopper portal, which then asks the new customer to set their own password.
 6. **Store isolation:** sign in as `owner@aurumaudio.example` and confirm Maison Noir's orders and customers never appear.
+7. **Online payment (Razorpay test mode):** as `meera`, pay with `success@razorpay`. The order shows *Paid* with its payment ID in both portals. Try again and close the payment window, and the order is cancelled with nothing charged. Cancel a paid order, and the refund appears in your Razorpay test dashboard.
 
 **Notes**
 - Demo accounts can't change their password or be deleted, so the shared logins keep working for everyone.
@@ -151,19 +167,32 @@ Sign in with the username (or the email in brackets).
 ## Quality checks
 
 ```bash
-npm test            # 43 API tests: Vitest + Supertest against in-memory MongoDB
+npm test            # 59 API tests: Vitest + Supertest against in-memory MongoDB
 npm run typecheck   # strict TS everywhere, plus strict Angular template checking
 npm run lint
 npm run build
 ```
 
-The tests cover what matters most: shoppers can't see another customer's orders, the server ignores prices sent by the browser, tier gating, overselling, splitting a cart by store, automatic promotion, cancellation and restocking, the full fulfilment pipeline, store-owner isolation, the demo admin's sandbox, and cron authentication. GitHub Actions runs all of the checks above on every push.
+The tests cover what matters most: shoppers can't see another customer's orders, the server ignores prices sent by the browser, tier gating, overselling, splitting a cart by store, automatic promotion, cancellation and restocking, the full fulfilment pipeline, store-owner isolation, the demo admin's sandbox, and cron authentication. The 16 payment tests run against a fake Razorpay API and cover signature checks (forged signatures rejected), idempotent confirmation, webhooks, closed and expired checkouts, late payments being refunded, refunds on cancellation, and promotion only after payment. GitHub Actions runs all of the checks above on every push.
+
+## Payments (Razorpay)
+
+1. Create a free account at [razorpay.com](https://razorpay.com), switch the dashboard to **Test mode**, and generate keys under *Account & Settings → API Keys*.
+2. Add them to `backend/.env` (and to the backend's Vercel environment variables):
+   ```
+   RAZORPAY_KEY_ID=rzp_test_...
+   RAZORPAY_KEY_SECRET=...
+   ```
+3. Restart the API. Checkout now shows **Pay online**. The key secret never leaves the server; the shop only receives the public key ID.
+4. *Optional, recommended for production:* add a webhook in the Razorpay dashboard pointing to `https://<your-backend>/api/payments/razorpay/webhook`, with the events `payment.captured` and `order.paid`. Put its secret in `RAZORPAY_WEBHOOK_SECRET`.
+
+Going live means swapping in `rzp_live_` keys after Razorpay activates your account. No code changes are needed.
 
 ## Deploying (Vercel)
 
 There are three Vercel projects from this one repository, with root directories `backend`, `admin-portal` and `client-portal`.
 
-**Backend environment variables:** `MONGO_DB`, `JWT_SECRET`, `ADMIN_PORTAL_URL`, `CLIENT_PORTAL_URL`, `CRON_SECRET` (Vercel Cron sends it automatically), and optionally `DEMO_MODE`, `ALLOW_PUBLIC_REGISTRATION` and `SMTP_*`. `backend/vercel.json` schedules the daily demo reset.
+**Backend environment variables:** `MONGO_DB`, `JWT_SECRET`, `ADMIN_PORTAL_URL`, `CLIENT_PORTAL_URL`, `CRON_SECRET` (Vercel Cron sends it automatically), and optionally `RAZORPAY_KEY_ID` / `RAZORPAY_KEY_SECRET` / `RAZORPAY_WEBHOOK_SECRET`, `DEMO_MODE`, `ALLOW_PUBLIC_REGISTRATION` and `SMTP_*`. `backend/vercel.json` schedules the daily demo reset.
 
 **Portal environment variables:** leave `VITE_API_BASE_URL` unset, or set it to `/api`. Each portal's `vercel.json` already forwards `/api/*` to the backend. If you deploy the backend under a different URL, update that rewrite destination. Optionally set `VITE_CLIENT_PORTAL_URL` (console) and `VITE_ADMIN_PORTAL_URL` (shop) for the cross-links.
 

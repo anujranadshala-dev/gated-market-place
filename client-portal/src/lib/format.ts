@@ -42,4 +42,12 @@ export const STATUS_LABEL: Record<OrderStatus, string> = {
   Cancelled: 'Cancelled',
 };
 
-export const PAYMENT_LABEL = { CARD: 'Card', UPI: 'UPI', CASH_ON_DELIVERY: 'Cash on delivery' } as const;
+export const PAYMENT_LABEL = { CARD: 'Card', UPI: 'UPI', CASH_ON_DELIVERY: 'Cash on delivery', RAZORPAY: 'Online · Razorpay' } as const;
+
+/** How the payment of an order reads to the shopper. */
+export function paymentStatusText(order: { paymentMethod: keyof typeof PAYMENT_LABEL; paymentStatus: string }): string {
+  if (order.paymentStatus === 'PAID') return 'Paid';
+  if (order.paymentStatus === 'REFUNDED') return 'Refunded';
+  if (order.paymentStatus === 'FAILED') return 'Not paid · nothing charged';
+  return order.paymentMethod === 'RAZORPAY' ? 'Awaiting payment' : 'Due on delivery';
+}

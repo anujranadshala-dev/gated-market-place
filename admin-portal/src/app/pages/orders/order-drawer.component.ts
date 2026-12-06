@@ -13,7 +13,7 @@ import { CopyValueComponent, SpinnerComponent } from '../../ui/widgets';
 export const CARRIERS = ['Delhivery', 'Blue Dart', 'DTDC', 'Ekart Logistics', 'India Post', 'Shadowfax'];
 
 const PIPELINE: OrderStatus[] = ['Pending', 'Packed', 'Out_for_Delivery', 'Delivered'];
-const PAYMENT_LABEL: Record<string, string> = { CARD: 'Card', UPI: 'UPI', CASH_ON_DELIVERY: 'Cash on delivery' };
+const PAYMENT_LABEL: Record<string, string> = { CARD: 'Card', UPI: 'UPI', CASH_ON_DELIVERY: 'Cash on delivery', RAZORPAY: 'Online · Razorpay' };
 
 type Mode = 'view' | 'dispatch' | 'cancel';
 
@@ -192,6 +192,17 @@ type Mode = 'view' | 'dispatch' | 'cancel';
               <div class="flex justify-between text-slate-500 dark:text-slate-400"><dt>Shipping</dt><dd class="tabular-nums">{{ order().shippingFee ? (order().shippingFee | money: true) : 'Free' }}</dd></div>
               <div class="flex justify-between border-t border-slate-100 pt-2 text-base font-bold text-slate-900 dark:border-slate-800 dark:text-white"><dt>Total</dt><dd class="tabular-nums">{{ order().totalAmount | money: true }}</dd></div>
               <div class="flex justify-between text-xs text-slate-400"><dt>Payment</dt><dd>{{ paymentLabel() }}</dd></div>
+              @if (order().payment; as p) {
+                @if (p.razorpayPaymentId) {
+                  <div class="flex justify-between gap-3 text-xs text-slate-400"><dt>Payment ID{{ p.testMode ? ' (test)' : '' }}</dt><dd class="truncate font-mono">{{ p.razorpayPaymentId }}</dd></div>
+                }
+                @if (p.refundId) {
+                  <div class="flex justify-between gap-3 text-xs text-slate-400"><dt>Refund ID</dt><dd class="truncate font-mono">{{ p.refundId }}</dd></div>
+                }
+                @if (p.failureReason) {
+                  <div class="flex justify-between gap-3 text-xs text-slate-400"><dt>Not paid</dt><dd class="text-right">{{ p.failureReason }}</dd></div>
+                }
+              }
             </dl>
             @if (order().notes) {
               <p class="mt-4 rounded-xl bg-amber-50 p-3 text-sm text-amber-800 dark:bg-amber-500/10 dark:text-amber-200"><b>Customer note:</b> {{ order().notes }}</p>
@@ -245,8 +256,12 @@ export class OrderDrawerComponent {
   readonly paymentLabel = computed(() => PAYMENT_LABEL[this.order().paymentMethod] ?? this.order().paymentMethod);
 
   /** Mirrors the backend's role-based transition table. */
+  /** Online orders cannot be packed until Razorpay confirms the payment. */
+  readonly awaitingPayment = computed(() => this.order().paymentMethod === 'RAZORPAY' && this.order().paymentStatus === 'PENDING');
+
   readonly actions = computed<OrderStatus[]>(() => {
     const s = this.order().status;
+    if (s === 'Pending' && this.awaitingPayment()) return ['Cancelled'];
     if (this.auth.isSuperAdmin()) {
       if (s === 'Pending') return ['Packed', 'Cancelled'];
       if (s === 'Packed') return ['Out_for_Delivery', 'Cancelled'];
@@ -259,7 +274,7 @@ export class OrderDrawerComponent {
   readonly nextStepTitle = computed(() => {
     switch (this.order().status) {
       case 'Pending':
-        return 'Next step: pack the order';
+        return this.awaitingPayment() ? 'Waiting for the online payment' : 'Next step: pack the order';
       case 'Packed':
         return 'Next step: dispatch with a courier';
       default:
@@ -269,7 +284,9 @@ export class OrderDrawerComponent {
   readonly nextStepHint = computed(() => {
     switch (this.order().status) {
       case 'Pending':
-        return 'Pick the items, pack them and mark the order packed — it then moves to the platform logistics queue.';
+        return this.awaitingPayment()
+          ? 'The shopper is paying with Razorpay. You can pack it as soon as the payment is confirmed — unpaid checkouts expire after 30 minutes.'
+          : 'Pick the items, pack them and mark the order packed — it then moves to the platform logistics queue.';
       case 'Packed':
         return 'Assign a carrier and tracking number. The customer sees the tracking details immediately.';
       default:

@@ -21,6 +21,7 @@ const STATUS_STYLES: Record<string, { cls: string; dot: string; label?: string }
   Revoked: { cls: 'bg-rose-50 text-rose-700 ring-rose-600/20 dark:bg-rose-500/10 dark:text-rose-300', dot: 'bg-rose-500' },
   SUSPENDED: { cls: 'bg-rose-50 text-rose-700 ring-rose-600/20 dark:bg-rose-500/10 dark:text-rose-300', dot: 'bg-rose-500', label: 'Suspended' },
   REFUNDED: { cls: 'bg-slate-100 text-slate-600 ring-slate-500/20 dark:bg-slate-500/10 dark:text-slate-300', dot: 'bg-slate-400', label: 'Refunded' },
+  FAILED: { cls: 'bg-rose-50 text-rose-700 ring-rose-600/20 dark:bg-rose-500/10 dark:text-rose-300', dot: 'bg-rose-500', label: 'Not paid' },
 };
 
 @Component({

@@ -23,6 +23,14 @@ import { DEMO_ACCOUNTS, DEMO_PASSWORD, resetDemoData } from '../seed/demoData.js
 import { config, getCookieOptions, isTest } from '../utils/config.js';
 import { testSmtpConnection } from '../utils/email.js';
 import { asyncHandler as h, forbidden, HttpError } from '../utils/http.js';
+import { razorpaySettings } from '../utils/razorpay.js';
+import { expireStaleRazorpayPayments } from '../services/payments.js';
+
+/** What the shop needs to open Razorpay Checkout. The key id is public by design; the secret never leaves the server. */
+function razorpayPublic() {
+    const settings = razorpaySettings();
+    return settings ? { keyId: settings.keyId, testMode: settings.testMode } : null;
+}
 
 const router = Router();
 
@@ -61,6 +69,7 @@ router.get(
         res.json({
             demoMode: demoReady,
             publicRegistration: config.allowPublicRegistration,
+            payments: { razorpay: razorpayPublic() },
             demoAccounts: demoReady
                 ? {
                       password: DEMO_PASSWORD,
@@ -95,8 +104,10 @@ router.get(
         if (!config.cronSecret || req.headers.authorization !== `Bearer ${config.cronSecret}`) {
             throw new HttpError(401, 'Unauthorized.');
         }
+        // Release stock held by online checkouts that were never paid, then rebuild the demo.
+        const expiredCheckouts = razorpaySettings() ? await expireStaleRazorpayPayments() : 0;
         const summary = await resetDemoData();
-        res.json({ message: 'Demo data reset.', ...summary });
+        res.json({ message: 'Demo data reset.', ...summary, expiredCheckouts });
     }),
 );
 

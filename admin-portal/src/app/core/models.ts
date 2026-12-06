@@ -111,6 +111,15 @@ export interface Order {
   status: OrderStatus;
   paymentStatus: 'PAID' | 'PENDING' | 'FAILED' | 'REFUNDED';
   paymentMethod: string;
+  payment: {
+    provider: 'RAZORPAY';
+    razorpayOrderId: string | null;
+    razorpayPaymentId: string | null;
+    refundId: string | null;
+    paidAt: string | null;
+    failureReason: string | null;
+    testMode: boolean;
+  } | null;
   notes: string;
   logistics: {
     shippingNotes?: string;
