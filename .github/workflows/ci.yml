@@ -1,4 +1,4 @@
-name: CI/CD Pipeline
+name: CI
 
 on:
   push:
@@ -6,77 +6,47 @@ on:
   pull_request:
     branches: [main]
 
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
-  lint-backend:
+  verify:
+    name: Lint, type-check, test & build
     runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: ./backend
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 20
-          cache: 'npm'
-          cache-dependency-path: './backend/package-lock.json'
-      - run: npm ci
-      - run: npm run build
 
-  lint-admin:
-    runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: ./admin-portal
-    steps:
-      - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: 20
-          cache: 'npm'
-          cache-dependency-path: './admin-portal/package-lock.json'
-      - run: npm ci
-      - run: npm run lint || npm run build
+          node-version: 22
+          cache: npm
 
-  lint-client:
-    runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: ./client-portal
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 20
-          cache: 'npm'
-          cache-dependency-path: './client-portal/package-lock.json'
+      # One lockfile at the root covers all three workspaces.
       - run: npm ci
-      - run: npm run lint || npm run build
 
-  test-backend:
-    runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: ./backend
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - name: Cache MongoDB binary for tests
+        uses: actions/cache@v4
         with:
-          node-version: 20
-          cache: 'npm'
-          cache-dependency-path: './backend/package-lock.json'
-      - run: npm ci
-      - run: npm test -- --passWithNoTests || echo "No tests configured yet"
+          path: ~/.cache/mongodb-binaries
+          key: mongodb-binaries-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
 
-  build-all:
-    needs: [lint-backend, lint-admin, lint-client]
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 20
-          cache: 'npm'
-          cache-dependency-path: './backend/package-lock.json'
-      - run: cd backend && npm ci && npm run build
-      - run: cd admin-portal && npm ci && npm run build
-      - run: cd client-portal && npm ci && npm run build
+      - name: Backend · type-check & lint
+        run: |
+          npm run typecheck --workspace backend
+          npm run lint --workspace backend
+
+      - name: Backend · tests (in-memory MongoDB)
+        run: npm test --workspace backend
+
+      - name: Admin portal · strict template check & lint
+        run: |
+          npm run typecheck --workspace admin-portal
+          npm run lint --workspace admin-portal
+
+      - name: Client portal · lint
+        run: npm run lint --workspace client-portal
+
+      - name: Build all workspaces
+        run: npm run build

@@ -1,114 +1,137 @@
-import { Router } from 'express';
+import { Request, Response, Router } from 'express';
+import csrf from 'csurf';
+import { rateLimit } from 'express-rate-limit';
 import {
+    changeAdminPassword,
+    changeOwnPassword,
     createAdminUser,
+    getMe,
     loginAdminUser,
     logoutAdminUser,
-    getMe,
-    changeAdminPassword,
-    verifyEmail,
+    refreshAdminToken,
     resendVerificationEmail,
-    refreshAdminToken
+    updateMe,
+    verifyEmail,
 } from '../controllers/AdminAuth.js';
-import { protect, authorize } from '../middleware/auth.js';
-import csrf from 'csurf';
-
-import { createStore, getStore, updateStore, deleteStore } from '../controllers/store.js'
-import { createProduct, getProduct, updateProduct, deleteProduct } from '../controllers/products.js'
-import { createOrder, getOrder, updateOrder, deleteOrder } from '../controllers/orders.js'
-import { getCookieOptions } from '../utils/config.js';
-import { rateLimit} from 'express-rate-limit';
-import { testSmtpConnection, sendTestEmail } from '../utils/email.js';
+import { getAnalytics } from '../controllers/analytics.js';
+import { deleteOrder, getOrder, updateOrderStatus } from '../controllers/orders.js';
+import { createProduct, deleteProduct, getProduct, updateProduct } from '../controllers/products.js';
+import { createStore, deleteStore, getStore, updateStore } from '../controllers/store.js';
+import { authorize, AuthRequest, protect } from '../middleware/auth.js';
+import AdminUser from '../models/AdminUser.js';
+import { DEMO_ACCOUNTS, DEMO_PASSWORD, resetDemoData } from '../seed/demoData.js';
+import { config, getCookieOptions, isTest } from '../utils/config.js';
+import { testSmtpConnection } from '../utils/email.js';
+import { asyncHandler as h, forbidden, HttpError } from '../utils/http.js';
 
 const router = Router();
 
-const csrfProtection = csrf({ cookie: getCookieOptions() });
+export const csrfProtection = csrf({ cookie: { ...getCookieOptions(), key: '_csrf' } });
 
 const loginLimiter = rateLimit({
     windowMs: 15 * 60 * 1000,
-    max: 5,
-    message: { message: 'Too many login attempts, please try again after 15 minutes.' },
-    standardHeaders: true,
+    limit: isTest ? 1000 : 20,
+    skipSuccessfulRequests: true,
+    message: { message: 'Too many failed sign-in attempts. Please wait 15 minutes and try again.' },
+    standardHeaders: 'draft-7',
     legacyHeaders: false,
 });
 
 const registerLimiter = rateLimit({
     windowMs: 60 * 60 * 1000,
-    max: 3,
-    message: { message: 'Too many registration attempts, please try again after 1 hour.' },
-    standardHeaders: true,
+    limit: isTest ? 1000 : 5,
+    message: { message: 'Too many sign-up attempts. Please try again in an hour.' },
+    standardHeaders: 'draft-7',
     legacyHeaders: false,
 });
 
-const refreshLimiter = rateLimit({
-    windowMs: 15 * 60 * 1000,
-    max: 10,
-    message: { message: 'Too many token refresh attempts, please try again after 15 minutes.' },
-    standardHeaders: true,
-    legacyHeaders: false,
+const superAdmin = [protect, authorize('SUPER_ADMIN')];
+const staff = [protect, authorize('STORE_OWNER', 'SUPER_ADMIN')];
+
+// ── Public ────────────────────────────────────────────────────────────────
+router.get('/csrf-token', csrfProtection, (req: Request, res: Response) => {
+    res.json({ csrfToken: req.csrfToken() });
 });
 
-// Public routes
-router.post('/login', loginLimiter, loginAdminUser);
-router.post('/verify-email', verifyEmail);
-router.post('/resend-verification', resendVerificationEmail);
+/** Tells the portals which features are on and, in demo mode, which accounts to offer. */
+router.get(
+    '/meta',
+    h(async (_req, res) => {
+        const demoReady = config.demoMode && Boolean(await AdminUser.exists({ isDemo: true }));
+        res.json({
+            demoMode: demoReady,
+            publicRegistration: config.allowPublicRegistration,
+            demoAccounts: demoReady
+                ? {
+                      password: DEMO_PASSWORD,
+                      superAdmin: DEMO_ACCOUNTS.superAdmin.email,
+                      storeOwner: DEMO_ACCOUNTS.owners.maison.email,
+                      shoppers: Object.values(DEMO_ACCOUNTS.shoppers).map((s) => ({ username: s.username, name: s.name, tier: s.tier })),
+                  }
+                : null,
+        });
+    }),
+);
 
-router.post('/refresh', refreshLimiter, refreshAdminToken);
+router.post('/login', loginLimiter, h(loginAdminUser));
+router.post('/refresh', h(refreshAdminToken));
+router.post('/logout', h(logoutAdminUser));
+router.post('/verify-email', h(verifyEmail));
+router.post('/resend-verification', registerLimiter, h(resendVerificationEmail));
+router.post(
+    '/register',
+    registerLimiter,
+    (_req, _res, next) => next(config.allowPublicRegistration ? undefined : forbidden('Public sign-up is turned off. Ask a super admin to create your store.')),
+    h(createAdminUser),
+);
 
-router.get('/diagnostics/smtp', async (_req, res) => {
-    const result = await testSmtpConnection();
-    res.status(result.success ? 200 : 500).json(result);
-});
-
-router.post('/diagnostics/smtp-test-email', async (req, res) => {
-    const { email } = req.body;
-    if (!email) {
-        return res.status(400).json({ success: false, error: 'Email is required in the request body.' });
-    }
-    try {
-        const result = await testSmtpConnection();
-        if (!result.success) {
-            return res.status(500).json({ smtp: result });
+/**
+ * Rebuilds the demo data. Called daily by Vercel Cron (which sends
+ * `Authorization: Bearer $CRON_SECRET`), or manually with the same header.
+ */
+router.get(
+    '/demo/reset',
+    h(async (req, res) => {
+        if (!config.cronSecret || req.headers.authorization !== `Bearer ${config.cronSecret}`) {
+            throw new HttpError(401, 'Unauthorized.');
         }
-        const sendResult = await sendTestEmail(email);
-        res.status(sendResult.success ? 200 : 500).json({ success: sendResult.success, error: sendResult.error, smtp: result });
-    } catch (error: any) {
-        res.status(500).json({ success: false, error: error.message || 'Unexpected error.' });
-    }
-});
+        const summary = await resetDemoData();
+        res.json({ message: 'Demo data reset.', ...summary });
+    }),
+);
 
-// Registration is disabled by default in production.
-// Enable only in development by setting ALLOW_PUBLIC_REGISTRATION=true
-if (process.env.ALLOW_PUBLIC_REGISTRATION === 'true') {
-    router.post('/register', registerLimiter, createAdminUser);
-}
+// ── Signed-in admins ──────────────────────────────────────────────────────
+router.get('/me', protect, h(getMe));
+router.put('/me', protect, csrfProtection, h(updateMe));
+router.put('/me/password', protect, csrfProtection, h(changeOwnPassword));
 
-// Protected routes that require authentication
-// Logout is intentionally NOT wrapped in `protect`: the access token cookie
-// expires in 15 minutes, and a guarded logout can never clear an already
-// expired/missing session, which leaves the user stuck "logged in".
-router.post('/logout', csrfProtection, logoutAdminUser);
-router.get('/me', protect, getMe);
+router.get('/analytics', ...staff, h(getAnalytics));
 
-// Admin password management - only SUPER_ADMIN can change other admin passwords
-router.put('/admins/change-password', protect, csrfProtection, authorize('SUPER_ADMIN'), changeAdminPassword);
+router.get('/stores', ...staff, h(getStore));
+router.post('/stores', ...superAdmin, csrfProtection, h(createStore));
+router.post('/create-store', ...superAdmin, csrfProtection, h(createStore)); // legacy path
+router.put('/stores/:storeId', ...staff, csrfProtection, h(updateStore));
+router.delete('/stores/:storeId', ...superAdmin, csrfProtection, h(deleteStore));
 
-// Store management: only the omnipotent Super Admin may create stores.
-// Read/update/delete are shared with Store Owners (ownership enforced in controllers).
-router.post('/create-store', protect, csrfProtection, authorize('SUPER_ADMIN'), createStore)
-router.get('/stores', protect, authorize('STORE_OWNER', 'SUPER_ADMIN'), getStore)
-router.put('/stores/:storeId', protect, csrfProtection, authorize('STORE_OWNER', 'SUPER_ADMIN'), updateStore)
-router.delete('/stores/:storeId', protect, csrfProtection, authorize('STORE_OWNER', 'SUPER_ADMIN'), deleteStore)
+router.get('/products', ...staff, h(getProduct));
+router.post('/products', ...staff, csrfProtection, h(createProduct));
+router.post('/create-product', ...staff, csrfProtection, h(createProduct)); // legacy path
+router.put('/products/:productId', ...staff, csrfProtection, h(updateProduct));
+router.delete('/products/:productId', ...staff, csrfProtection, h(deleteProduct));
 
-// Product management: shared between Store Owners (own store) and Super Admin (all).
-router.post('/create-product', protect, csrfProtection, authorize('STORE_OWNER', 'SUPER_ADMIN'), createProduct)
-router.get('/products', protect, authorize('STORE_OWNER', 'SUPER_ADMIN'), getProduct)
-router.put('/products/:productId', protect, csrfProtection, authorize('STORE_OWNER', 'SUPER_ADMIN'), updateProduct)
-router.delete('/products/:productId', protect, csrfProtection, authorize('STORE_OWNER', 'SUPER_ADMIN'), deleteProduct)
+router.get('/orders', ...staff, h(getOrder));
+router.patch('/orders/:orderId/status', ...staff, csrfProtection, h(updateOrderStatus));
+router.delete('/orders/:orderId', ...superAdmin, csrfProtection, h(deleteOrder));
 
-// Order management: shared between Store Owners (own store) and Super Admin (all).
-router.post('/create-order', protect, csrfProtection, authorize('STORE_OWNER', 'SUPER_ADMIN'), createOrder)
-router.get('/orders', protect, authorize('STORE_OWNER', 'SUPER_ADMIN'), getOrder)
-router.put('/orders/:orderId', protect, csrfProtection, authorize('STORE_OWNER', 'SUPER_ADMIN'), updateOrder)
-router.delete('/orders/:orderId', protect, csrfProtection, authorize('STORE_OWNER', 'SUPER_ADMIN'), deleteOrder)
+router.put('/admins/change-password', ...superAdmin, csrfProtection, h(changeAdminPassword));
+
+router.get(
+    '/diagnostics/smtp',
+    ...superAdmin,
+    h(async (req: AuthRequest, res) => {
+        if (req.user!.isDemo) throw forbidden('Diagnostics are not available in the demo.');
+        res.json(await testSmtpConnection());
+    }),
+);
 
 export default router;

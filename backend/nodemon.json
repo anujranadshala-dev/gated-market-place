@@ -1,6 +1,13 @@
 {
-  "watch": ["."],
+  "watch": [
+    "."
+  ],
   "ext": "ts,json",
-  "ignore": ["dist", "node_modules"],
+  "ignore": [
+    "dist",
+    "node_modules",
+    "tests",
+    "**/*.test.ts"
+  ],
   "exec": "tsx index.ts"
 }

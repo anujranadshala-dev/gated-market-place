@@ -1,4 +1,4 @@
-export function logAudit(action: string, userId: string, userRole: string, details: Record<string, any> = {}) {
+export function logAudit(action: string, userId: string, userRole: string, details: Record<string, unknown> = {}) {
     const logEntry = {
         timestamp: new Date().toISOString(),
         action,

@@ -1,20 +1,15 @@
-<div align="center">
-<img width="1200" height="475" alt="GHBanner" src="https://ai.google.dev/static/site-assets/images/share-ais-513315318.png" />
-</div>
+# GatedPulse — Admin Portal
 
-# Run and deploy your AI Studio app
+Angular 22 (standalone components, signals, zoneless change detection) + Tailwind CSS 4, built with Vite through Analog's Angular plugin.
 
-This contains everything you need to run your app locally.
+Used by two roles:
 
-View your app in AI Studio: https://ai.studio/apps/8c3fedd4-987f-4b47-95b1-d26f76e878af
+- **Store owners** — dashboard, product catalogue with tier gating, customer invitations, packing station, store branding.
+- **Super admin** — platform dashboard, store onboarding/approval, logistics board (dispatch → delivery), all accounts.
 
-## Run Locally
+```bash
+npm run dev     # http://localhost:3000 (expects the API on :5000)
+npm run build
+```
 
-**Prerequisites:**  Node.js
-
-
-1. Install dependencies:
-   `npm install`
-2. Set the `GEMINI_API_KEY` in [.env.local](.env.local) to your Gemini API key
-3. Run the app:
-   `npm run dev`
+See the [root README](../README.md) for the full project overview.

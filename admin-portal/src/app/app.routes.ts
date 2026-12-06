@@ -1,44 +1,28 @@
 import { Routes } from '@angular/router';
-import { authGuard, guestGuard } from './core/auth/auth.guard';
+import { authGuard, guestGuard, storeOwnerGuard, superAdminGuard } from './core/guards';
+
+const t = (page: string) => `${page} · GatedPulse Console`;
 
 export const APP_ROUTES: Routes = [
-  {
-    path: 'login',
-    canActivate: [guestGuard],
-    loadComponent: () => import('./features/auth/login.component').then((m) => m.LoginComponent),
-    title: 'Authenticate - GatedPulse Marketplace',
-  },
-  {
-    path: 'signup',
-    canActivate: [guestGuard],
-    loadComponent: () => import('./features/auth/signup.component').then((m) => m.SignupComponent),
-    title: 'Create Account - GatedPulse Marketplace',
-  },
-  {
-    path: 'verify-email',
-    canActivate: [guestGuard],
-    loadComponent: () => import('./features/auth/verify-email.component').then((m) => m.VerifyEmailComponent),
-    title: 'Verify Email - GatedPulse Marketplace',
-  },
-  {
-    path: 'store-owner',
-    canActivate: [authGuard],
-    loadChildren: () =>
-      import('./features/store-owner/store-owner.routes').then((m) => m.STORE_OWNER_ROUTES),
-  },
-  {
-    path: 'super-admin',
-    canActivate: [authGuard],
-    loadChildren: () =>
-      import('./features/super-admin/super-admin.routes').then((m) => m.SUPER_ADMIN_ROUTES),
-  },
+  { path: 'login', canActivate: [guestGuard], title: t('Sign in'), loadComponent: () => import('./pages/auth/login.page').then((m) => m.LoginPage) },
+  { path: 'signup', canActivate: [guestGuard], title: t('Open a store'), loadComponent: () => import('./pages/auth/signup.page').then((m) => m.SignupPage) },
+  { path: 'verify-email', title: t('Verify email'), loadComponent: () => import('./pages/auth/verify-email.page').then((m) => m.VerifyEmailPage) },
   {
     path: '',
-    redirectTo: 'store-owner',
-    pathMatch: 'full',
+    canActivate: [authGuard],
+    loadComponent: () => import('./layout/shell.component').then((m) => m.ShellComponent),
+    children: [
+      { path: '', pathMatch: 'full', redirectTo: 'dashboard' },
+      { path: 'dashboard', title: t('Dashboard'), loadComponent: () => import('./pages/dashboard.page').then((m) => m.DashboardPage) },
+      { path: 'orders', title: t('Orders'), loadComponent: () => import('./pages/orders.page').then((m) => m.OrdersPage) },
+      { path: 'products', title: t('Products'), loadComponent: () => import('./pages/products.page').then((m) => m.ProductsPage) },
+      { path: 'customers', title: t('Customers'), loadComponent: () => import('./pages/customers.page').then((m) => m.CustomersPage) },
+      { path: 'logistics', canActivate: [superAdminGuard], title: t('Logistics'), loadComponent: () => import('./pages/logistics.page').then((m) => m.LogisticsPage) },
+      { path: 'stores', canActivate: [superAdminGuard], title: t('Stores'), loadComponent: () => import('./pages/stores.page').then((m) => m.StoresPage) },
+      { path: 'accounts', canActivate: [superAdminGuard], title: t('Accounts'), loadComponent: () => import('./pages/accounts.page').then((m) => m.AccountsPage) },
+      { path: 'store-settings', canActivate: [storeOwnerGuard], title: t('Store settings'), loadComponent: () => import('./pages/store-settings.page').then((m) => m.StoreSettingsPage) },
+      { path: 'profile', title: t('Profile'), loadComponent: () => import('./pages/profile.page').then((m) => m.ProfilePage) },
+    ],
   },
-  {
-    path: '**',
-    redirectTo: 'store-owner',
-  },
+  { path: '**', redirectTo: 'dashboard' },
 ];

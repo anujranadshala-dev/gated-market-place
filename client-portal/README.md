@@ -1,20 +1,16 @@
-<div align="center">
-<img width="1200" height="475" alt="GHBanner" src="https://ai.google.dev/static/site-assets/images/share-ais-513315318.png" />
-</div>
+# GatedPulse: Shopper Portal
 
-# Run and deploy your AI Studio app
+React 19 + Redux Toolkit + React Router 7 + Tailwind CSS 4, with Motion for animation and Vite for the build.
 
-This contains everything you need to run your app locally.
+Shoppers sign in with the username from their invitation and browse only the stores that invited them. Products above their tier are blurred and locked. They check out with prices computed by the server and track each order to delivery.
 
-View your app in AI Studio: https://ai.studio/apps/71dc046a-464a-4d6c-98e0-bdefab8e3902
+```bash
+npm run dev     # http://localhost:3001 (proxies /api to the API on :5000)
+npm run build   # type-checks, then builds
+```
 
-## Run Locally
+- `src/store`: Redux slices for the session, a cart that persists per shopper, and UI state (toasts, theme).
+- `src/lib/api.ts`: typed API client. It refreshes the session once on a 401 and replays the request.
+- `src/pages`: Login, first-login password, Home, Store, Checkout, Orders, Account.
 
-**Prerequisites:**  Node.js
-
-
-1. Install dependencies:
-   `npm install`
-2. Set the `GEMINI_API_KEY` in [.env.local](.env.local) to your Gemini API key
-3. Run the app:
-   `npm run dev`
+See the [root README](../README.md) for the full project overview.
