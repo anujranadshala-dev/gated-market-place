@@ -1,6 +1,6 @@
 export type Tier = 'BRONZE' | 'SILVER' | 'GOLD' | 'VIP_BLACK';
 export type OrderStatus = 'Pending' | 'Packed' | 'On the way' | 'Out_for_Delivery' | 'Delivered' | 'Cancelled';
-export type PaymentMethod = 'CARD' | 'UPI' | 'CASH_ON_DELIVERY';
+export type PaymentMethod = 'CARD' | 'UPI' | 'CASH_ON_DELIVERY' | 'RAZORPAY';
 
 export interface Address {
   id: string;
@@ -102,6 +102,15 @@ export interface Order extends PriceBreakdown {
   status: OrderStatus;
   paymentStatus: 'PAID' | 'PENDING' | 'FAILED' | 'REFUNDED';
   paymentMethod: PaymentMethod;
+  payment: {
+    provider: 'RAZORPAY';
+    razorpayOrderId: string | null;
+    razorpayPaymentId: string | null;
+    refundId: string | null;
+    paidAt: string | null;
+    failureReason: string | null;
+    testMode: boolean;
+  } | null;
   notes: string;
   logistics: {
     carrierName?: string;
@@ -120,4 +129,17 @@ export interface Order extends PriceBreakdown {
 export interface PlatformMeta {
   demoMode: boolean;
   demoAccounts: { password: string; shoppers: { username: string; name: string; tier: Tier }[] } | null;
+  /** Present when the server has Razorpay keys; `null` means payments are simulated. */
+  payments?: { razorpay: { keyId: string; testMode: boolean } | null };
+}
+
+/** What the server returns to open Razorpay Checkout for a placed order. */
+export interface RazorpayCheckout {
+  provider: 'razorpay';
+  keyId: string;
+  razorpayOrderId: string;
+  amount: number; // paise
+  currency: 'INR';
+  testMode: boolean;
+  prefill: { name: string; email: string; contact?: string };
 }

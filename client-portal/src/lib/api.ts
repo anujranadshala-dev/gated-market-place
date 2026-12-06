@@ -1,4 +1,4 @@
-import type { Address, AddressInput, Order, PaymentMethod, PlatformMeta, Product, Quote, Store, User } from './types';
+import type { Address, AddressInput, Order, PaymentMethod, PlatformMeta, Product, Quote, RazorpayCheckout, Store, User } from './types';
 
 /** "/api" is proxied to the backend by Vite (dev) and by a Vercel rewrite (prod), so cookies stay first-party. */
 const BASE = (import.meta.env.VITE_API_BASE_URL || '/api').replace(/\/$/, '');
@@ -89,8 +89,14 @@ export const api = {
     saveAddress?: boolean;
     paymentMethod: PaymentMethod;
     notes?: string;
-  }) => request<{ message: string; orders: Order[]; user?: User }>('/client/orders', { method: 'POST', body: body(input) }),
+  }) => request<{ message: string; orders: Order[]; user?: User; payment?: RazorpayCheckout }>('/client/orders', { method: 'POST', body: body(input) }),
   cancelOrder: (id: string, reason?: string) => request<{ message: string; order: Order }>(`/client/orders/${id}/cancel`, { method: 'POST', body: body({ reason }) }),
+
+  // Online payments (Razorpay)
+  verifyRazorpay: (input: { razorpayOrderId: string; razorpayPaymentId: string; razorpaySignature: string }) =>
+    request<{ message: string; orders: Order[]; user?: User }>('/client/payments/razorpay/verify', { method: 'POST', body: body(input) }),
+  cancelRazorpay: (razorpayOrderId: string, reason: 'dismissed' | 'failed', description?: string) =>
+    request<{ message: string; orders: Order[] }>('/client/payments/razorpay/cancel', { method: 'POST', body: body({ razorpayOrderId, reason, description }) }),
 };
 
 export type { Address };

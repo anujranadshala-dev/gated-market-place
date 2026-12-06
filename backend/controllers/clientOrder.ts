@@ -4,6 +4,8 @@ import ClientUser from '../models/clientUser.js';
 import Order, { IShippingAddress } from '../models/order.js';
 import { ClientAuthRequest } from '../middleware/clientAuth.js';
 import { addressSchema, cancelByCustomer, cartItemsSchema, PAYMENT_METHODS, placeOrders, quoteCart } from '../services/orders.js';
+import { expireStaleRazorpayPayments, startRazorpayPayment } from '../services/payments.js';
+import { razorpaySettings, requireRazorpay } from '../utils/razorpay.js';
 import { logAudit } from '../utils/audit.js';
 import { assertObjectId, badRequest, notFound, parseBody } from '../utils/http.js';
 import { serializeClientSelf, serializeOrder } from '../utils/serializers.js';
@@ -21,6 +23,7 @@ const placeSchema = z.object({
 
 /** The shopper's own orders — never other customers' orders. */
 export async function getClientOrders(req: ClientAuthRequest, res: Response) {
+    if (razorpaySettings()) await expireStaleRazorpayPayments(req.client!._id.toString());
     const orders = await Order.find({ 'customer.id': req.client!._id.toString() }).sort({ createdAt: -1 });
     res.json({ orders: orders.map(serializeOrder) });
 }
@@ -64,7 +67,17 @@ export async function createClientOrder(req: ClientAuthRequest, res: Response) {
         throw badRequest('Add a shipping address.');
     }
 
+    const online = body.paymentMethod === 'RAZORPAY';
+    if (online) {
+        requireRazorpay();
+        await expireStaleRazorpayPayments(client._id.toString()); // free stock held by abandoned checkouts first
+    } else if (razorpaySettings() && body.paymentMethod !== 'CASH_ON_DELIVERY') {
+        // With real payments switched on, simulated card/UPI would be a free order.
+        throw badRequest('Pay online with Razorpay or choose cash on delivery.');
+    }
+
     const orders = await placeOrders(client, body.items, address, body.paymentMethod, body.notes);
+    const payment = online ? await startRazorpayPayment(client, orders) : undefined;
 
     // Save the new address only once the order went through.
     if (body.address && body.saveAddress) {
@@ -85,8 +98,13 @@ export async function createClientOrder(req: ClientAuthRequest, res: Response) {
     // Spend and tier may have changed; return the fresh profile so the UI updates at once.
     const refreshed = await ClientUser.findById(client._id);
     res.status(201).json({
-        message: orders.length > 1 ? `${orders.length} orders placed.` : `Order ${orders[0].orderNumber} placed.`,
+        message: payment
+            ? 'Complete the payment to confirm your order.'
+            : orders.length > 1
+              ? `${orders.length} orders placed.`
+              : `Order ${orders[0].orderNumber} placed.`,
         orders: orders.map(serializeOrder),
+        payment,
         user: refreshed ? serializeClientSelf(refreshed) : undefined,
     });
 }

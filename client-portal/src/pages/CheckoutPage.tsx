@@ -1,19 +1,26 @@
 import confetti from 'canvas-confetti';
 import { motion } from 'motion/react';
-import { ArrowLeft, Banknote, Check, CheckCircle2, CreditCard, MapPin, Plus, ShieldCheck, ShoppingBag, Smartphone } from 'lucide-react';
+import { ArrowLeft, Banknote, Check, CheckCircle2, CreditCard, FlaskConical, MapPin, Plus, ShieldCheck, ShoppingBag, Smartphone, Wallet } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { AddressFields, EMPTY_ADDRESS, validateAddress } from '../components/AddressForm';
 import { EmptyState, ErrorNote, Spinner } from '../components/ui';
 import { api } from '../lib/api';
+import { payWithRazorpay } from '../lib/razorpay';
 import { money, TIER_LABEL } from '../lib/format';
 import type { AddressInput, Order, PaymentMethod, Quote } from '../lib/types';
 import { clearCart, setUser, toast, useAppDispatch, useAppSelector } from '../store';
 
-const PAYMENTS: { id: PaymentMethod; label: string; hint: string; icon: typeof CreditCard }[] = [
+type PaymentOption = { id: PaymentMethod; label: string; hint: string; icon: typeof CreditCard };
+
+const COD: PaymentOption = { id: 'CASH_ON_DELIVERY', label: 'Cash on delivery', hint: 'Pay the courier', icon: Banknote };
+
+/** With Razorpay keys on the server, shoppers pay for real (test or live); otherwise payments are simulated. */
+const ONLINE_PAYMENTS: PaymentOption[] = [{ id: 'RAZORPAY', label: 'Pay online', hint: 'UPI, cards, netbanking · Razorpay', icon: Wallet }, COD];
+const SIMULATED_PAYMENTS: PaymentOption[] = [
   { id: 'UPI', label: 'UPI', hint: 'Paid instantly', icon: Smartphone },
   { id: 'CARD', label: 'Card', hint: 'Paid instantly', icon: CreditCard },
-  { id: 'CASH_ON_DELIVERY', label: 'Cash on delivery', hint: 'Pay the courier', icon: Banknote },
+  COD,
 ];
 
 export default function CheckoutPage() {
@@ -21,6 +28,8 @@ export default function CheckoutPage() {
   const navigate = useNavigate();
   const user = useAppSelector((s) => s.auth.user)!;
   const items = useAppSelector((s) => s.cart.items);
+  const razorpay = useAppSelector((s) => s.auth.meta?.payments?.razorpay ?? null);
+  const paymentOptions = razorpay ? ONLINE_PAYMENTS : SIMULATED_PAYMENTS;
 
   const [quote, setQuote] = useState<Quote | null>(null);
   const [quoteError, setQuoteError] = useState('');
@@ -28,7 +37,8 @@ export default function CheckoutPage() {
   const [addressId, setAddressId] = useState<string>(() => user.addresses.find((a) => a.isDefault)?.id ?? user.addresses[0]?.id ?? 'new');
   const [newAddress, setNewAddress] = useState<AddressInput>({ ...EMPTY_ADDRESS, recipientName: user.fullName, phone: user.mobileNumber });
   const [saveAddress, setSaveAddress] = useState(true);
-  const [payment, setPayment] = useState<PaymentMethod>('UPI');
+  const [payment, setPayment] = useState<PaymentMethod>(razorpay ? 'RAZORPAY' : 'UPI');
+  const [paying, setPaying] = useState(false);
   const [notes, setNotes] = useState('');
   const [placing, setPlacing] = useState(false);
   const [error, setError] = useState('');
@@ -54,6 +64,20 @@ export default function CheckoutPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [linesKey]);
 
+  // Meta can arrive after the first render: keep the selected method valid for the current mode.
+  useEffect(() => {
+    if (!paymentOptions.some((p) => p.id === payment)) setPayment(paymentOptions[0].id);
+  }, [paymentOptions, payment]);
+
+  const celebrate = (orders: Order[], updated?: typeof user) => {
+    if (updated) dispatch(setUser(updated));
+    dispatch(clearCart());
+    setPlaced(orders);
+    window.scrollTo({ top: 0 });
+    void confetti({ particleCount: 140, spread: 80, origin: { y: 0.3 }, colors: ['#e9bf5a', '#16161f', '#ffffff', '#d4a437'] });
+    if (updated && updated.tier !== user.tier) toast.success(`You've been promoted to ${TIER_LABEL[updated.tier]}!`);
+  };
+
   const place = async () => {
     setError('');
     if (addressId === 'new') {
@@ -68,16 +92,31 @@ export default function CheckoutPage() {
         notes: notes.trim() || undefined,
         ...(addressId === 'new' ? { address: newAddress, saveAddress } : { addressId }),
       });
-      if (res.user) dispatch(setUser(res.user));
-      dispatch(clearCart());
-      setPlaced(res.orders);
-      window.scrollTo({ top: 0 });
-      void confetti({ particleCount: 140, spread: 80, origin: { y: 0.3 }, colors: ['#e9bf5a', '#16161f', '#ffffff', '#d4a437'] });
-      if (res.user && res.user.tier !== user.tier) toast.success(`You've been promoted to ${TIER_LABEL[res.user.tier]}!`);
+      if (!res.payment) return celebrate(res.orders, res.user);
+
+      // Online payment: the orders are held (stock reserved) until Razorpay confirms the payment.
+      setPaying(true);
+      const checkout = res.payment;
+      const label = res.orders.length > 1 ? `${res.orders.length} orders · ${res.orders.map((o) => o.storeName).join(', ')}` : `Order ${res.orders[0].orderNumber}`;
+      let outcome;
+      try {
+        outcome = await payWithRazorpay(checkout, label);
+      } catch (e) {
+        await api.cancelRazorpay(checkout.razorpayOrderId, 'failed', 'Razorpay could not be opened').catch(() => undefined);
+        throw e;
+      }
+      if (outcome.status === 'paid') {
+        const confirmed = await api.verifyRazorpay(outcome);
+        return celebrate(confirmed.orders, confirmed.user);
+      }
+      await api.cancelRazorpay(checkout.razorpayOrderId, outcome.lastError ? 'failed' : 'dismissed', outcome.lastError).catch(() => undefined);
+      if (outcome.lastError) setError(`${outcome.lastError} Nothing was charged — your bag is still here.`);
+      else toast.info('Payment cancelled. Nothing was charged — your bag is still here.');
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Could not place your order.');
     } finally {
       setPlacing(false);
+      setPaying(false);
     }
   };
 
@@ -168,8 +207,8 @@ export default function CheckoutPage() {
           {/* Payment */}
           <section className="card p-6">
             <h2 className="flex items-center gap-2 font-semibold"><CreditCard size={18} /> Payment</h2>
-            <div className="mt-4 grid gap-3 sm:grid-cols-3">
-              {PAYMENTS.map((p) => (
+            <div className={`mt-4 grid gap-3 ${paymentOptions.length === 3 ? 'sm:grid-cols-3' : 'sm:grid-cols-2'}`}>
+              {paymentOptions.map((p) => (
                 <button
                   key={p.id}
                   type="button"
@@ -182,7 +221,20 @@ export default function CheckoutPage() {
                 </button>
               ))}
             </div>
-            <p className="mt-3 flex items-center gap-1.5 text-xs text-ink-400"><ShieldCheck size={13} /> Payments are simulated in this demo — no money moves.</p>
+            {razorpay?.testMode && payment === 'RAZORPAY' ? (
+              <div className="mt-4 rounded-2xl border border-amber-200 bg-amber-50 p-4 text-xs text-amber-900 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-200">
+                <p className="flex items-center gap-1.5 font-semibold"><FlaskConical size={14} /> Razorpay test mode: no real money moves</p>
+                <ul className="mt-2 space-y-1">
+                  <li>UPI: <code className="font-mono">success@razorpay</code> (or <code className="font-mono">failure@razorpay</code> to try a failed payment)</li>
+                  <li>Card: <code className="font-mono">4111 1111 1111 1111</code>, any future expiry, any CVV, OTP <code className="font-mono">1234</code> if asked</li>
+                  <li>Netbanking: pick any bank, then choose <em>Success</em></li>
+                </ul>
+              </div>
+            ) : razorpay && payment === 'RAZORPAY' ? (
+              <p className="mt-3 flex items-center gap-1.5 text-xs text-ink-400"><ShieldCheck size={13} /> Secure payment by Razorpay. Your order is confirmed once the payment succeeds.</p>
+            ) : (
+              <p className="mt-3 flex items-center gap-1.5 text-xs text-ink-400"><ShieldCheck size={13} /> {razorpay ? 'Pay the courier in cash or UPI on delivery.' : 'Payments are simulated in this demo — no money moves.'}</p>
+            )}
           </section>
 
           <section className="card p-6">
@@ -234,7 +286,15 @@ export default function CheckoutPage() {
             )}
             {error && <div className="mt-4"><ErrorNote>{error}</ErrorNote></div>}
             <button type="button" className="btn-gold mt-6 h-12 w-full text-base" onClick={place} disabled={placing || quoting || !!quoteError || !quote}>
-              {placing ? <Spinner /> : `Place order${t ? ` · ${money(t.totalAmount)}` : ''}`}
+              {paying ? (
+                <span className="flex items-center gap-2"><Spinner /> Waiting for payment…</span>
+              ) : placing ? (
+                <Spinner />
+              ) : payment === 'RAZORPAY' ? (
+                `Pay${t ? ` ${money(t.totalAmount)}` : ''} securely`
+              ) : (
+                `Place order${t ? ` · ${money(t.totalAmount)}` : ''}`
+              )}
             </button>
             {quote && quote.stores.length > 1 && <p className="mt-3 text-center text-xs text-ink-400">Ships as {quote.stores.length} separate orders, one per store.</p>}
           </div>

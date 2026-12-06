@@ -4,7 +4,7 @@ import { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { EmptyState, ErrorNote, Spinner, StatusPill } from '../components/ui';
 import { api } from '../lib/api';
-import { formatDate, money, PAYMENT_LABEL, STATUS_LABEL } from '../lib/format';
+import { formatDate, money, PAYMENT_LABEL, paymentStatusText, STATUS_LABEL } from '../lib/format';
 import type { Order, OrderStatus } from '../lib/types';
 import { useAsync } from '../lib/useAsync';
 import { restoreSession, toast, useAppDispatch } from '../store';
@@ -114,7 +114,7 @@ function OrderCard({ order, open, onToggle, onChange }: { order: Order; open: bo
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-2">
             <p className="font-semibold">{order.storeName}</p>
-            <StatusPill status={order.status} />
+            <StatusPill status={order.status} awaitingPayment={order.paymentMethod === 'RAZORPAY' && order.paymentStatus === 'PENDING'} />
           </div>
           <p className="mt-1 truncate text-xs text-ink-500 dark:text-ink-400">
             <span className="font-mono">{order.orderNumber}</span> · {formatDate(order.createdAt)} · {itemCount} {itemCount === 1 ? 'item' : 'items'}
@@ -190,7 +190,13 @@ function OrderCard({ order, open, onToggle, onChange }: { order: Order; open: bo
                     <div className="flex justify-between text-ink-500"><dt>GST</dt><dd>{money(order.taxAmount, true)}</dd></div>
                     <div className="flex justify-between text-ink-500"><dt>Shipping</dt><dd>{order.shippingFee ? money(order.shippingFee, true) : 'Free'}</dd></div>
                     <div className="flex justify-between pt-1 font-bold"><dt>Total</dt><dd>{money(order.totalAmount, true)}</dd></div>
-                    <div className="flex justify-between text-xs text-ink-400"><dt>{PAYMENT_LABEL[order.paymentMethod]}</dt><dd>{order.paymentStatus === 'PAID' ? 'Paid' : order.paymentStatus === 'REFUNDED' ? 'Refunded' : 'Due on delivery'}</dd></div>
+                    <div className="flex justify-between text-xs text-ink-400"><dt>{PAYMENT_LABEL[order.paymentMethod]}</dt><dd>{paymentStatusText(order)}</dd></div>
+                    {order.payment?.razorpayPaymentId && (
+                      <div className="flex justify-between gap-3 text-xs text-ink-400">
+                        <dt>Payment ID{order.payment.testMode ? ' (test)' : ''}</dt>
+                        <dd className="truncate font-mono">{order.payment.razorpayPaymentId}</dd>
+                      </div>
+                    )}
                   </dl>
                 </div>
               </div>

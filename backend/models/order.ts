@@ -45,6 +45,17 @@ export interface ILogistics {
     deliveredAt?: Date;
 }
 
+/** Online-payment details (Razorpay). Absent for cash on delivery. */
+export interface IPaymentInfo {
+    provider: 'RAZORPAY';
+    razorpayOrderId?: string;
+    razorpayPaymentId?: string;
+    refundId?: string;
+    paidAt?: Date;
+    failureReason?: string;
+    testMode?: boolean;
+}
+
 export interface IStatusEvent {
     status: OrderStatus;
     at: Date;
@@ -69,6 +80,7 @@ export interface IOrder extends Document {
     status: OrderStatus;
     paymentStatus: 'PAID' | 'PENDING' | 'FAILED' | 'REFUNDED';
     paymentMethod: string;
+    payment?: IPaymentInfo;
     notes?: string;
     logistics: ILogistics;
     statusHistory: IStatusEvent[];
@@ -131,6 +143,19 @@ const logisticsSchema = new Schema<ILogistics>(
     { _id: false },
 );
 
+const paymentInfoSchema = new Schema<IPaymentInfo>(
+    {
+        provider: { type: String, enum: ['RAZORPAY'], required: true },
+        razorpayOrderId: { type: String, index: true },
+        razorpayPaymentId: String,
+        refundId: String,
+        paidAt: Date,
+        failureReason: String,
+        testMode: Boolean,
+    },
+    { _id: false },
+);
+
 const statusEventSchema = new Schema<IStatusEvent>(
     {
         status: { type: String, enum: ORDER_STATUSES, required: true },
@@ -159,6 +184,7 @@ const orderSchema = new Schema<IOrder>(
         status: { type: String, enum: ORDER_STATUSES, default: 'Pending', index: true },
         paymentStatus: { type: String, enum: ['PAID', 'PENDING', 'FAILED', 'REFUNDED'], default: 'PENDING' },
         paymentMethod: { type: String, default: 'CASH_ON_DELIVERY' },
+        payment: { type: paymentInfoSchema, default: undefined },
         notes: String,
         logistics: { type: logisticsSchema, default: {} },
         statusHistory: { type: [statusEventSchema], default: [] },

@@ -6,6 +6,7 @@ import Order, { IOrder, IShippingAddress, OrderStatus } from '../models/order.js
 import Product, { IProduct } from '../models/product.js';
 import Store from '../models/store.js';
 import { badRequest, conflict, forbidden, HttpError } from '../utils/http.js';
+import { refundRazorpayPayment, toPaise } from '../utils/razorpay.js';
 import {
     canAccessProduct,
     CustomerTier,
@@ -38,7 +39,11 @@ export const addressSchema = z.object({
     phone: z.string().trim().max(20).optional(),
 });
 
-export const PAYMENT_METHODS = ['CARD', 'UPI', 'CASH_ON_DELIVERY'] as const;
+/**
+ * CARD and UPI are simulated (treated as paid at once) and are offered only when
+ * Razorpay is not configured. RAZORPAY is a real online payment, test or live.
+ */
+export const PAYMENT_METHODS = ['CARD', 'UPI', 'CASH_ON_DELIVERY', 'RAZORPAY'] as const;
 export type PaymentMethod = (typeof PAYMENT_METHODS)[number];
 
 export interface QuoteLine {
@@ -141,7 +146,17 @@ function newOrderNumber(): string {
     return `GP-${Date.now().toString(36).toUpperCase()}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
 }
 
-async function releaseStock(lines: { productId: string; quantity: number }[]) {
+/** An online (Razorpay) order whose payment has not been confirmed yet. */
+export function isAwaitingOnlinePayment(order: Pick<IOrder, 'paymentMethod' | 'paymentStatus'>): boolean {
+    return order.paymentMethod === 'RAZORPAY' && order.paymentStatus === 'PENDING';
+}
+
+/** Lifetime spend counts an order once it is placed, except online orders, which count once paid. */
+function spendWasCounted(order: Pick<IOrder, 'paymentMethod' | 'paymentStatus'>): boolean {
+    return order.paymentMethod !== 'RAZORPAY' || order.paymentStatus === 'PAID' || order.paymentStatus === 'REFUNDED';
+}
+
+export async function releaseStock(lines: { productId: string; quantity: number }[]) {
     await Promise.all(
         lines.map((l) => Product.updateOne({ _id: l.productId }, { $inc: { 'inventory.stockQuantity': l.quantity } })),
     );
@@ -163,7 +178,7 @@ async function reserveStock(lines: QuoteLine[]): Promise<void> {
     }
 }
 
-async function applySpend(clientId: string, delta: number): Promise<void> {
+export async function applySpend(clientId: string, delta: number): Promise<void> {
     const client = await ClientUser.findById(clientId);
     if (!client) return;
     client.totalSpent = Math.max(0, roundMoney((client.totalSpent || 0) + delta));
@@ -216,12 +231,14 @@ export async function placeOrders(
                 totalAmount: storeQuote.totalAmount,
                 currency: 'INR',
                 status: 'Pending',
-                // Payments are simulated: card/UPI are treated as captured, COD is collected on delivery.
-                paymentStatus: paymentMethod === 'CASH_ON_DELIVERY' ? 'PENDING' : 'PAID',
+                // Simulated card/UPI are treated as captured; COD is collected on delivery;
+                // Razorpay stays PENDING until the payment signature is verified.
+                paymentStatus: paymentMethod === 'CARD' || paymentMethod === 'UPI' ? 'PAID' : 'PENDING',
                 paymentMethod,
+                payment: paymentMethod === 'RAZORPAY' ? { provider: 'RAZORPAY' } : undefined,
                 notes: notes?.slice(0, 500),
                 logistics: {},
-                statusHistory: [{ status: 'Pending', at: now, note: 'Order placed' }],
+                statusHistory: [{ status: 'Pending', at: now, note: paymentMethod === 'RAZORPAY' ? 'Order placed · awaiting online payment' : 'Order placed' }],
             });
             created.push(order);
         } catch (error) {
@@ -230,7 +247,8 @@ export async function placeOrders(
         }
     }
 
-    await applySpend(client._id.toString(), quote.totals.totalAmount);
+    // Online orders add to lifetime spend (and can promote the shopper) once the payment is confirmed.
+    if (paymentMethod !== 'RAZORPAY') await applySpend(client._id.toString(), quote.totals.totalAmount);
     return created;
 }
 
@@ -259,10 +277,25 @@ const ADMIN_TRANSITIONS: Partial<Record<OrderStatus, OrderStatus[]>> = {
     Out_for_Delivery: ['Delivered'],
 };
 
-async function cancel(order: IOrder) {
+/**
+ * Returns stock, reverses lifetime spend and settles the payment of an order
+ * being cancelled. A paid Razorpay order is refunded through Razorpay; an
+ * unpaid one is marked FAILED (no money was taken).
+ */
+export async function cancel(order: IOrder): Promise<void> {
+    // Refund first: if Razorpay refuses, nothing else has changed and the cancel can simply be retried.
+    const paymentId = order.payment?.razorpayPaymentId;
+    if (order.paymentMethod === 'RAZORPAY' && order.paymentStatus === 'PAID' && paymentId) {
+        // Several store orders can share one payment: refund only this order's share.
+        const refund = await refundRazorpayPayment(paymentId, toPaise(order.totalAmount), { orderNumber: order.orderNumber });
+        order.set('payment.refundId', refund.id);
+    }
+
     await releaseStock(order.items.map((i) => ({ productId: i.productId, quantity: i.quantity })));
-    await applySpend(order.customer.id, -order.totalAmount);
-    if (order.paymentStatus === 'PAID') order.paymentStatus = 'REFUNDED';
+    if (spendWasCounted(order) && order.paymentStatus !== 'REFUNDED') await applySpend(order.customer.id, -order.totalAmount);
+
+    if (isAwaitingOnlinePayment(order)) order.paymentStatus = 'FAILED';
+    else if (order.paymentStatus === 'PAID') order.paymentStatus = 'REFUNDED';
 }
 
 /**
@@ -278,6 +311,10 @@ export async function transitionOrder(
     if (!allowed.includes(input.status)) {
         const who = actor.role === 'SUPER_ADMIN' ? 'Platform admins' : 'Store owners';
         throw new HttpError(409, `${who} cannot move an order from "${order.status.replace(/_/g, ' ')}" to "${input.status.replace(/_/g, ' ')}".`);
+    }
+
+    if (input.status === 'Packed' && isAwaitingOnlinePayment(order)) {
+        throw new HttpError(409, 'This order is waiting for its online payment. Pack it once the payment is confirmed.');
     }
 
     const now = new Date();

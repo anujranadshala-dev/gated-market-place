@@ -207,6 +207,18 @@ export function serializeOrder(order: IOrder) {
         status: order.status,
         paymentStatus: order.paymentStatus,
         paymentMethod: order.paymentMethod || 'CASH_ON_DELIVERY',
+        // Online-payment references, for support and reconciliation. Never contains secrets.
+        payment: order.payment
+            ? {
+                  provider: order.payment.provider,
+                  razorpayOrderId: order.payment.razorpayOrderId || null,
+                  razorpayPaymentId: order.payment.razorpayPaymentId || null,
+                  refundId: order.payment.refundId || null,
+                  paidAt: order.payment.paidAt ? iso(order.payment.paidAt) : null,
+                  failureReason: order.payment.failureReason || null,
+                  testMode: Boolean(order.payment.testMode),
+              }
+            : null,
         notes: order.notes || '',
         logistics: order.logistics || {},
         statusHistory: (order.statusHistory || []).map((e) => ({ status: e.status, at: iso(e.at), note: e.note || '' })),

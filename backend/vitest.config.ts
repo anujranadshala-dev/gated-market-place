@@ -18,6 +18,10 @@ export default defineConfig({
             JWT_SECRET: 'test-secret-do-not-use-in-production',
             ALLOW_PUBLIC_REGISTRATION: 'true',
             CRON_SECRET: 'test-cron-secret',
+            // Online payments are off unless a test turns them on (against a fake Razorpay API).
+            RAZORPAY_KEY_ID: '',
+            RAZORPAY_KEY_SECRET: '',
+            RAZORPAY_WEBHOOK_SECRET: '',
         },
     },
 });
