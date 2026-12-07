@@ -41,14 +41,14 @@ Both portals use Tailwind CSS 4, support light and dark mode, and work on mobile
 - Four tiers: Bronze → Silver (₹2.5L lifetime spend) → Gold (₹10L) → VIP Black (by invitation). Tiers bring 0/5/10/15% member pricing, free shipping from Gold, and access to locked products. Promotions happen automatically and tiers never go down.
 - A bag that spans several stores, with checkout totals computed by the server, saved addresses and order notes.
 - **Razorpay payments** (UPI, cards, netbanking) in test or live mode, or cash on delivery. Without Razorpay keys, UPI and card payments are simulated so the demo works with zero setup.
-- Order tracking with a progress bar, carrier and tracking number, and full status history. Shoppers can cancel until an order is packed; cancelling restores stock and lifetime spend.
+- Order tracking with a progress bar, carrier and tracking number, and full status history. Online orders show their payment state (*Awaiting payment*, *Paid*, *Refunded*, *Not paid*) and Razorpay payment ID. Shoppers can cancel until an order is packed; cancelling restores stock and lifetime spend, and refunds online payments.
 - First sign-in forces a password change away from the one-time password. Shoppers can edit their profile, manage addresses and use dark mode.
 
 **Store owners** (Angular)
 - Dashboard with revenue over the last 14 days, order pipeline, tier mix, top products and action cards ("1 order to pack").
 - Product catalogue with a live shopper preview, tier gating, stock and low-stock alerts, auto-generated SKUs and featured items.
 - Customer invitations that show one-time credentials (and email them when SMTP is configured), plus tier upgrades, revoke/restore, password reset and removal.
-- Packing station: mark orders packed or cancel them. Store branding (banner, logo, accent colour) has a live preview.
+- Packing station: mark orders packed or cancel them. Online orders can't be packed until they're paid, and the order drawer shows the Razorpay payment and refund IDs. Store branding (banner, logo, accent colour) has a live preview.
 
 **Platform admin** (Angular)
 - Platform analytics with a per-store filter.
@@ -143,13 +143,26 @@ Sign in with the username (or the email in brackets).
 
 ### Razorpay test payments
 
-Online payments switch on when the backend has Razorpay **test** keys (see [Payments](#payments-razorpay)). Checkout then offers **Pay online** and shows these test details. No real money moves.
+Online payments switch on when the backend has Razorpay **test** keys (see [Payments](#payments-razorpay)). Checkout then offers **Pay online** and shows these details in a test-mode box, where each card can be copied with one tap. No real money moves.
 
-| Method | Test details |
+**Indian test cards** (from [Razorpay's test card list](https://razorpay.com/docs/payments/payments/test-card-details/)). Use any future expiry date and any CVV. If an OTP is asked for, any 4–10 digits work.
+
+| Network | Card number | Type |
+|---|---|---|
+| Visa | `4100 2800 0000 1007` | Debit |
+| Mastercard | `5555 5100 0008 1006` | Credit |
+| RuPay | `6527 6589 0000 1005` | Credit |
+| Mastercard | `5180 2872 0009 1001` | Prepaid |
+
+After you enter the card, Razorpay may offer to save it (choose either option). A demo bank page then opens: click **Success** to pay, or **Failure** to see a failed payment.
+
+| Other methods | Test details |
 |---|---|
 | UPI | `success@razorpay` (pays) · `failure@razorpay` (fails) |
-| Card | `4111 1111 1111 1111`, any future expiry, any CVV, OTP `1234` if asked |
-| Netbanking | Pick any bank, then choose **Success** or **Failure** |
+| Netbanking | Pick any bank, then click **Success** or **Failure** on the demo bank page |
+| Declined card | `4100 2800 0006 0003` (Visa), then choose **Failure**: Razorpay reports *card declined* |
+
+> Older guides use `4111 1111 1111 1111`, which is no longer on Razorpay's test card list. Use the Indian cards above. The Visa debit card was used to check this project's checkout end to end.
 
 ### Good test runs
 
@@ -159,7 +172,7 @@ Online payments switch on when the backend has Razorpay **test** keys (see [Paym
 4. **Cancellation:** cancel a *Placed* order as a shopper. Stock returns and lifetime spend goes back down. Orders that are already packed can't be cancelled.
 5. **Invitations:** as a store owner, invite a customer (Customers → Invite). The one-time credentials it shows work in the shopper portal, which then asks the new customer to set their own password.
 6. **Store isolation:** sign in as `owner@aurumaudio.example` and confirm Maison Noir's orders and customers never appear.
-7. **Online payment (Razorpay test mode):** as `meera`, pay with `success@razorpay`. The order shows *Paid* with its payment ID in both portals. Try again and close the payment window, and the order is cancelled with nothing charged. Cancel a paid order, and the refund appears in your Razorpay test dashboard.
+7. **Online payment (Razorpay test mode):** as `meera`, choose **Pay online** and pay with the Visa test card `4100 2800 0000 1007` (or Netbanking → any bank → **Success**). The order shows *Paid* with its payment ID in both portals. Try again and close the payment window, and the order is cancelled with nothing charged. Cancel a paid order, and the refund appears in your Razorpay test dashboard.
 
 **Notes**
 - Demo accounts can't change their password or be deleted, so the shared logins keep working for everyone.
@@ -196,7 +209,12 @@ Each job uploads its build output as an artifact. A final **CI passed** check su
    RAZORPAY_KEY_SECRET=...
    ```
 3. Restart the API. Checkout now shows **Pay online**. The key secret never leaves the server; the shop only receives the public key ID.
-4. *Optional, recommended for production:* add a webhook in the Razorpay dashboard pointing to `https://<your-backend>/api/payments/razorpay/webhook`, with the events `payment.captured` and `order.paid`. Put its secret in `RAZORPAY_WEBHOOK_SECRET`.
+4. **On Vercel:** add the same two variables to the **backend** project (Settings → Environment Variables), then **redeploy**. New variables only apply to new deployments. The portals need no changes.
+5. *Optional, recommended for production:* add a webhook in the Razorpay dashboard pointing to `https://<your-backend>/api/payments/razorpay/webhook`, with the events `payment.captured` and `order.paid`. Put its secret in `RAZORPAY_WEBHOOK_SECRET`.
+
+**Don't see *Pay online* at checkout?** Open `<your-backend>/api/meta`. If it shows `"payments": {"razorpay": null}`, the API has no Razorpay keys, so checkout falls back to simulated UPI/card payments. Add the keys and restart (locally) or redeploy (Vercel). With keys, it shows the public key ID and `"testMode": true`.
+
+**How a payment flows:** checkout places the orders with stock held → the API creates one Razorpay order for the total → the shopper pays in Razorpay Checkout → the API verifies the signature and marks the orders *Paid*. If the window is closed or the payment fails, the orders are cancelled and stock is released. Unpaid orders expire after 30 minutes, but the API first asks Razorpay whether a payment went through.
 
 Going live means swapping in `rzp_live_` keys after Razorpay activates your account. No code changes are needed.
 
@@ -217,5 +235,6 @@ backend/         Express API: routes → controllers → services, Mongoose mode
   seed/          Test dataset: 3 stores, 24 products, 4 shoppers (one per tier), 19 orders
   scripts/       seed.ts, dev-demo.ts (in-memory MongoDB)
 admin-portal/    Angular console: core/ (auth, HTTP, API), ui/ (design system), pages/
-client-portal/   React shop: store/ (Redux), lib/ (API client, types), components/, pages/
+client-portal/   React shop: store/ (Redux), lib/ (API client, types, Razorpay Checkout), components/, pages/
+.github/         GitHub Actions CI: typecheck, lint, test and build for all three apps
 ```

@@ -1,6 +1,6 @@
 import confetti from 'canvas-confetti';
 import { motion } from 'motion/react';
-import { ArrowLeft, Banknote, Check, CheckCircle2, CreditCard, FlaskConical, MapPin, Plus, ShieldCheck, ShoppingBag, Smartphone, Wallet } from 'lucide-react';
+import { ArrowLeft, Banknote, Check, CheckCircle2, Copy, CreditCard, FlaskConical, MapPin, Plus, ShieldCheck, ShoppingBag, Smartphone, Wallet } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { AddressFields, EMPTY_ADDRESS, validateAddress } from '../components/AddressForm';
@@ -22,6 +22,23 @@ const SIMULATED_PAYMENTS: PaymentOption[] = [
   { id: 'CARD', label: 'Card', hint: 'Paid instantly', icon: CreditCard },
   COD,
 ];
+
+/** Razorpay's test cards for Indian (domestic) payments: razorpay.com/docs/payments/payments/test-card-details */
+const TEST_CARDS = [
+  { network: 'Visa', kind: 'Debit', number: '4100 2800 0000 1007' },
+  { network: 'Mastercard', kind: 'Credit', number: '5555 5100 0008 1006' },
+  { network: 'RuPay', kind: 'Credit', number: '6527 6589 0000 1005' },
+  { network: 'Mastercard', kind: 'Prepaid', number: '5180 2872 0009 1001' },
+] as const;
+
+async function copyText(text: string, message: string) {
+  try {
+    await navigator.clipboard.writeText(text);
+    toast.success(message);
+  } catch {
+    toast.info(text);
+  }
+}
 
 export default function CheckoutPage() {
   const dispatch = useAppDispatch();
@@ -224,10 +241,29 @@ export default function CheckoutPage() {
             {razorpay?.testMode && payment === 'RAZORPAY' ? (
               <div className="mt-4 rounded-2xl border border-amber-200 bg-amber-50 p-4 text-xs text-amber-900 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-200">
                 <p className="flex items-center gap-1.5 font-semibold"><FlaskConical size={14} /> Razorpay test mode: no real money moves</p>
-                <ul className="mt-2 space-y-1">
+                <p className="mt-3 font-medium">Indian test cards <span className="font-normal opacity-80">(tap to copy · any future expiry · any CVV · any 4–10 digit OTP)</span></p>
+                <ul className="mt-1.5 grid gap-1.5 sm:grid-cols-2">
+                  {TEST_CARDS.map((c) => (
+                    <li key={c.number}>
+                      <button
+                        type="button"
+                        onClick={() => copyText(c.number.replace(/\s/g, ''), `${c.network} test card copied.`)}
+                        className="flex w-full items-center justify-between gap-2 rounded-lg border border-amber-200/80 bg-white/70 px-2.5 py-1.5 text-left transition hover:border-amber-400 dark:border-amber-500/20 dark:bg-black/20 dark:hover:border-amber-400/60"
+                        title={`Copy ${c.network} ${c.kind}`}
+                      >
+                        <span>
+                          <span className="block font-mono text-[13px] tracking-wide">{c.number}</span>
+                          <span className="opacity-75">{c.network} · {c.kind}</span>
+                        </span>
+                        <Copy size={13} className="shrink-0 opacity-60" />
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+                <ul className="mt-3 space-y-1">
                   <li>UPI: <code className="font-mono">success@razorpay</code> (or <code className="font-mono">failure@razorpay</code> to try a failed payment)</li>
-                  <li>Card: <code className="font-mono">4111 1111 1111 1111</code>, any future expiry, any CVV, OTP <code className="font-mono">1234</code> if asked</li>
                   <li>Netbanking: pick any bank, then choose <em>Success</em></li>
+                  <li>To try a declined card, use <code className="font-mono">4100 2800 0006 0003</code> and choose <em>Failure</em> on the bank page</li>
                 </ul>
               </div>
             ) : razorpay && payment === 'RAZORPAY' ? (
