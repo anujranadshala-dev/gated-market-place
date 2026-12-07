@@ -1,5 +1,7 @@
 # GatedPulse: an invitation-only marketplace
 
+[![CI](https://github.com/anujranadshala-dev/gated-market-place/actions/workflows/ci.yml/badge.svg)](https://github.com/anujranadshala-dev/gated-market-place/actions/workflows/ci.yml)
+
 GatedPulse is a full-stack marketplace for **private, invite-only stores**. Merchants invite their best customers, gate premium products behind loyalty tiers, and run every order from packing to delivery. Shoppers see only the stores that invited them. As their spend grows, rarer products unlock.
 
 | | Live demo | Stack |
@@ -173,7 +175,17 @@ npm run lint
 npm run build
 ```
 
-The tests cover what matters most: shoppers can't see another customer's orders, the server ignores prices sent by the browser, tier gating, overselling, splitting a cart by store, automatic promotion, cancellation and restocking, the full fulfilment pipeline, store-owner isolation, the demo admin's sandbox, and cron authentication. The 16 payment tests run against a fake Razorpay API and cover signature checks (forged signatures rejected), idempotent confirmation, webhooks, closed and expired checkouts, late payments being refunded, refunds on cancellation, and promotion only after payment. GitHub Actions runs all of the checks above on every push.
+The tests cover what matters most: shoppers can't see another customer's orders, the server ignores prices sent by the browser, tier gating, overselling, splitting a cart by store, automatic promotion, cancellation and restocking, the full fulfilment pipeline, store-owner isolation, the demo admin's sandbox, and cron authentication. The 16 payment tests run against a fake Razorpay API and cover signature checks (forged signatures rejected), idempotent confirmation, webhooks, closed and expired checkouts, late payments being refunded, refunds on cancellation, and promotion only after payment.
+
+**CI:** [GitHub Actions](.github/workflows/ci.yml) runs on every push and pull request. Three jobs run in parallel, one per app:
+
+| Job | Steps |
+|---|---|
+| API | type-check, lint, 59 tests (in-memory MongoDB), build |
+| Admin portal | strict Angular template type-check, lint, build |
+| Shopper portal | type-check, lint, build |
+
+Each job uploads its build output as an artifact. A final **CI passed** check succeeds only when all three do, so it is the one status to require before merging.
 
 ## Payments (Razorpay)
 

@@ -1,18 +1,30 @@
 name: CI
 
+# Every push and pull request checks all three apps in parallel:
+# type-check, lint, test (API) and a production build. `CI passed` is the
+# single status to require in branch protection.
+
 on:
   push:
-    branches: [main]
+    branches: ['**']
   pull_request:
-    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
 
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
+env:
+  NODE_VERSION: 22
+  # Keep mongodb-memory-server's MongoDB download outside node_modules so it can be cached.
+  MONGOMS_DOWNLOAD_DIR: ${{ github.workspace }}/.cache/mongodb-binaries
+
 jobs:
-  verify:
-    name: Lint, type-check, test & build
+  backend:
+    name: API · typecheck, lint, test, build
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -20,33 +32,106 @@ jobs:
 
       - uses: actions/setup-node@v4
         with:
-          node-version: 22
+          node-version: ${{ env.NODE_VERSION }}
           cache: npm
 
-      # One lockfile at the root covers all three workspaces.
+      # One root lockfile covers all three workspaces.
       - run: npm ci
 
-      - name: Cache MongoDB binary for tests
+      - name: Cache MongoDB binary
         uses: actions/cache@v4
         with:
-          path: ~/.cache/mongodb-binaries
-          key: mongodb-binaries-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
+          path: .cache/mongodb-binaries
+          key: mongodb-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
+          restore-keys: mongodb-${{ runner.os }}-
 
-      - name: Backend · type-check & lint
-        run: |
-          npm run typecheck --workspace backend
-          npm run lint --workspace backend
+      - name: Type-check
+        run: npm run typecheck --workspace backend
 
-      - name: Backend · tests (in-memory MongoDB)
+      - name: Lint
+        run: npm run lint --workspace backend
+
+      - name: Test (Vitest + in-memory MongoDB)
         run: npm test --workspace backend
 
-      - name: Admin portal · strict template check & lint
-        run: |
-          npm run typecheck --workspace admin-portal
-          npm run lint --workspace admin-portal
+      - name: Build
+        run: npm run build --workspace backend
 
-      - name: Client portal · lint
+      - uses: actions/upload-artifact@v4
+        with:
+          name: backend-dist
+          path: backend/dist
+          retention-days: 7
+
+  admin-portal:
+    name: Admin portal · typecheck, lint, build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+
+      - run: npm ci
+
+      - name: Type-check (strict Angular templates)
+        run: npm run typecheck --workspace admin-portal
+
+      - name: Lint
+        run: npm run lint --workspace admin-portal
+
+      - name: Build
+        run: npm run build --workspace admin-portal
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: admin-portal-dist
+          path: admin-portal/dist
+          retention-days: 7
+
+  client-portal:
+    name: Shopper portal · typecheck, lint, build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+
+      - run: npm ci
+
+      - name: Type-check
+        run: npm run typecheck --workspace client-portal
+
+      - name: Lint
         run: npm run lint --workspace client-portal
 
-      - name: Build all workspaces
-        run: npm run build
+      - name: Build
+        run: npm run build --workspace client-portal
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: client-portal-dist
+          path: client-portal/dist
+          retention-days: 7
+
+  ci-passed:
+    name: CI passed
+    if: always()
+    needs: [backend, admin-portal, client-portal]
+    runs-on: ubuntu-latest
+    steps:
+      - name: All apps green
+        run: |
+          echo "API:           ${{ needs.backend.result }}"
+          echo "Admin portal:  ${{ needs.admin-portal.result }}"
+          echo "Shopper portal: ${{ needs.client-portal.result }}"
+          test "${{ needs.backend.result }}" = success
+          test "${{ needs.admin-portal.result }}" = success
+          test "${{ needs.client-portal.result }}" = success
